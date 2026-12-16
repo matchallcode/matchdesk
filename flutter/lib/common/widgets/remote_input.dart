@@ -103,6 +103,7 @@ class _RawTouchGestureDetectorRegionState
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
   bool _touchModePanStarted = false;
+  bool _holdDragPressed = false;
   Offset _doubleFinerTapPosition = Offset.zero;
 
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
@@ -348,8 +349,11 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (!handleTouch) {
+    final mobile = isWeb ? !isWebDesktop : isMobile;
+    if (mobile && !ffiModel.touchMode) {
       if (isSpecialHoldDragActive) return;
+      if (!inputModel.keyboardPerm || inputModel.isViewCamera) return;
+      _holdDragPressed = true;
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
@@ -364,13 +368,11 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  onHoldDragEnd(DragEndDetails d) async {
-    if (isNotTouchBasedDevice()) {
-      return;
-    }
-    if (!handleTouch) {
-      await inputModel.sendMouse('up', MouseButtons.left);
-    }
+  Future<void> onHoldDragEnd([DragEndDetails? details]) async {
+    // The recognizer also cancels rejected gestures that never started a drag.
+    if (!_holdDragPressed) return;
+    _holdDragPressed = false;
+    await inputModel.sendMouse('up', MouseButtons.left);
   }
 
   onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
@@ -537,7 +539,6 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  get onHoldDragCancel => null;
   get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
       ? null
       : (d) {
@@ -589,7 +590,7 @@ class _RawTouchGestureDetectorRegionState
                 ..supportedDevices = devices
                 ..onHoldDragStart = onHoldDragStart
                 ..onHoldDragUpdate = onHoldDragUpdate
-                ..onHoldDragCancel = onHoldDragCancel
+                ..onHoldDragCancel = onHoldDragEnd
                 ..onHoldDragEnd = onHoldDragEnd),
       DoubleFinerTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
