@@ -683,6 +683,9 @@ class InputModel {
         command = true;
       }
       toReleaseKeys.lastSuperKeyEvent = upEvent(e);
+    } else if (e.logicalKey == LogicalKeyboardKey.altGraph &&
+        e.physicalKey == PhysicalKeyboardKey.altRight) {
+      toReleaseKeys.lastRAltKeyEvent = upEvent(e);
     }
   }
 
@@ -714,6 +717,9 @@ class InputModel {
     } else if (e.logicalKey == LogicalKeyboardKey.superKey) {
       command = false;
       toReleaseKeys.lastSuperKeyEvent = null;
+    } else if (e.logicalKey == LogicalKeyboardKey.altGraph &&
+        e.physicalKey == PhysicalKeyboardKey.altRight) {
+      toReleaseKeys.lastRAltKeyEvent = null;
     }
   }
 
