@@ -64,6 +64,8 @@ use std::{
 
 pub const OPTION_REFRESH: &'static str = "refresh";
 
+#[cfg(target_os = "macos")]
+mod mac_pacing;
 mod static_refresh;
 mod target_rate;
 
@@ -758,7 +760,14 @@ fn run(vs: VideoService) -> ResultType<()> {
     );
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
 
+    #[cfg(target_os = "macos")]
+    let mut clock = mac_pacing::FrameClock::default();
+    #[cfg(target_os = "macos")]
+    let mut stats = mac_pacing::SendStats::new();
+
     while sp.ok() {
+        #[cfg(target_os = "macos")]
+        let loop_start = Instant::now();
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
         check_qos(
@@ -829,8 +838,22 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
+        #[cfg(target_os = "macos")]
+        let deadline = if vs.source.is_monitor() && spf <= Duration::from_millis(20) {
+            clock.schedule(loop_start, spf)
+        } else {
+            now + spf
+        };
+        #[cfg(target_os = "macos")]
+        let capture_start = Instant::now();
+        #[cfg(target_os = "macos")]
+        let capture_time;
         let res = match c.frame(spf) {
             Ok(frame) => {
+                #[cfg(target_os = "macos")]
+                {
+                    capture_time = capture_start.elapsed();
+                }
                 repeat_encode_counter = 0;
                 if frame.valid() {
                     let screenshot_key = (vs.source, display_idx);
@@ -909,7 +932,13 @@ fn run(vs: VideoService) -> ResultType<()> {
                 }
                 Ok(())
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                #[cfg(target_os = "macos")]
+                {
+                    capture_time = capture_start.elapsed();
+                }
+                Err(err)
+            }
         };
 
         match res {
@@ -1020,6 +1049,8 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        let processing = capture_start.elapsed().saturating_sub(capture_time);
         let mut fetched_conn_ids = HashSet::new();
         let timeout_millis = 3_000u64;
         let wait_begin = Instant::now();
@@ -1038,6 +1069,24 @@ fn run(vs: VideoService) -> ResultType<()> {
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
+        #[cfg(target_os = "macos")]
+        {
+            let wait = wait_begin.elapsed();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
+            stats.record(
+                display_idx,
+                spf,
+                capture_time,
+                processing,
+                wait,
+                Instant::now().saturating_duration_since(deadline),
+                !frame_controller.send_conn_ids.is_empty(),
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
         if elapsed < spf {
             std::thread::sleep(spf - elapsed);
         }

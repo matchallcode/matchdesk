@@ -1658,9 +1658,16 @@ impl<T: InvokeUiSession> Remote<T> {
             let decode_fps = thread.decode_fps.read().unwrap().clone()?;
             let last_auto_fps = last_auto_fps.clone().unwrap_or(custom_fps as _);
             let overloaded = len > std::cmp::max(1, decode_fps / 2);
-            // A single two-frame burst may coincide with a slow callback. Confirm
-            // small backlogs on the next tick, but act on severe pressure immediately.
-            let small = fast_direct && len == 2 && !overloaded && last_auto_fps > limited_fps;
+            // A short decode stall can leave three frames queued even when the
+            // next tick drains completely. Extend the two-frame grace only for
+            // active streams still processing at >= 80% of the high FPS cap.
+            // At 48 FPS, three frames represent at most 62.5 ms of decode work.
+            let brief = len == 3
+                && last_auto_fps >= 60
+                && ctl.inactive_counter == 0
+                && min_decode_fps * 5 >= last_auto_fps * 4;
+            let small =
+                fast_direct && (len == 2 || brief) && !overloaded && last_auto_fps > limited_fps;
             let pending = std::mem::replace(&mut ctl.small_backlog, small);
             if ctl.inactive_counter > inactive_threshold {
                 return None;
@@ -3478,6 +3485,27 @@ mod tests {
                 .custom_fps,
             60
         );
+        // Replay the measured 4K burst and recovery, then hold a backlog
+        // at the 80% boundary. A slower decoder must throttle immediately.
+        for (queued, available, actual, expected) in [
+            (3, 53, 50, false),
+            (0, 107, 46, false),
+            (3, 48, 48, false),
+            (3, 48, 48, true),
+            (0, 80, 43, false),
+            (0, 80, 43, true),
+            (3, 47, 47, true),
+        ] {
+            *capacity.write().unwrap() = Some(available);
+            while queue.read().unwrap().pop().is_some() {}
+            for _ in 0..queued {
+                queue.read().unwrap().push(VideoFrame::new()).unwrap();
+            }
+            remote
+                .fps_control(true, HashMap::from([(0, actual)]), &mut peer)
+                .await;
+            assert_eq!(arrives(&mut far).await, expected, "capacity {available}");
+        }
     }
 
     #[tokio::test]

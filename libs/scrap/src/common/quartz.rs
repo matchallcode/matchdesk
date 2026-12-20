@@ -1,6 +1,6 @@
 use crate::{quartz, Frame, Pixfmt};
 use std::sync::{Arc, Mutex, TryLockError};
-use std::{io, mem};
+use std::io;
 
 pub struct Capturer {
     inner: quartz::Capturer,
@@ -47,8 +47,10 @@ impl crate::TraitCapturer for Capturer {
     fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
         match self.frame.try_lock() {
             Ok(mut handle) => {
-                let mut frame = None;
-                mem::swap(&mut frame, &mut handle);
+                // The owned frame keeps its IOSurface alive. Let the callback
+                // publish the next frame while we compare and copy this one.
+                let frame = handle.take();
+                drop(handle);
 
                 match frame {
                     Some(mut frame) => {
