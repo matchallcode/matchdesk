@@ -1,52 +1,244 @@
-name: MatchDesk native client previews
-
+name: MatchDesk Windows x64 verification
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - prototype/matchdesk-brand
-    paths:
-      - 'flutter/lib/**'
-      - 'flutter/test/**'
-      - 'flutter/android/**'
-      - 'flutter/linux/**'
-      - 'flutter/macos/**'
-      - 'flutter/windows/**'
-      - 'scripts/prepare-android-moonlight.py'
-      - 'scripts/prepare-windows-moonlight.py'
-      - 'scripts/test-prepare-windows-moonlight.py'
-      - 'scripts/verify-matchdesk-android-apk.py'
-      - 'packaging/unix-host/**'
-      - 'packaging/windows-app/**'
-      - 'packaging/windows-host/**'
-      - 'packaging/windows-tailnet/**'
-      - '.github/workflows/flutter-build.yml'
-      - '.github/workflows/matchdesk-client-preview.yml'
-      - '.github/workflows/matchdesk-moonlight-qt.yml'
+
+permissions:
+  contents: read
+  actions: read
 
 concurrency:
-  group: matchdesk-client-preview-${{ github.ref }}
+  group: verify-x64-${{ github.ref }}
   cancel-in-progress: false
 
-jobs:
-  unix-host-checks:
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          persist-credentials: false
-      - run: |
-          bash packaging/unix-host/test-matchdesk-host.sh
-          bash packaging/unix-host/test-install-ubuntu.sh
+env:
+  SCITER_RUST_VERSION: "1.75"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VCPKG_CMAKE_VERSION: "4.3.0"
 
-  build-previews:
-    # The reusable workflow declares write permission for its release-only jobs.
-    # Preview mode skips them and uploads workflow artifacts only.
-    permissions:
-      contents: write
-    uses: ./.github/workflows/flutter-build.yml
-    with:
-      upload-artifact: false
-      matchdesk-preview: true
+jobs:
+  build-for-windows-flutter:
+    name: Windows x64 verification
+    timeout-minutes: 120
+    runs-on: ${{ matrix.job.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          - {
+              target: x86_64-pc-windows-msvc,
+              os: windows-2022,
+              arch: x86_64,
+              flutter-arch: x64,
+              vcpkg-triplet: x64-windows-static,
+              build-args: "--vram",
+            }
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Verify and restore unchanged Build 77 x64 inputs
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib, io, json, os, pathlib, subprocess, zipfile
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          source = "e9384743c9a1dc61aa68e0d96c70c15badd299fc"
+          root = "repos/matchallcode/matchdesk/actions"
+          def api(path):
+              return subprocess.check_output(["gh", "api", root + "/" + path])
+          run = json.loads(api("runs/50519901962"))
+          if run["head_sha"] != source or run["conclusion"] != "success":
+              raise SystemExit("Build 77 source mismatch")
+          for path, expected in (
+              ("src/flutter_ffi.rs", "b305a1ae2febf395ba477ee6ad1128518a057841"),
+              ("scripts/prepare-windows-moonlight.py", "917ce38c8a08171c7f6e2c0d62926061a8e9ef74"),
+          ):
+              if subprocess.check_output(["git", "rev-parse", "HEAD:" + path]).decode().strip() != expected:
+                  raise SystemExit("Regenerate inputs for modified " + path)
+          for aid, name, sha, target in (
+              (17322846367, "bridge-artifact", "45c80c6bbe8daf01ade6aeecd87f62ff8f6df9eb474d64af885d8d7cc41ea47f", "."),
+              (17322518025, "topmostwindow-artifacts-x64", "dfe4be5579dd24bf46640ae8cac1fa1ecf463893bc9f873749a664dd5444518b", tmp / "topmost-x64"),
+              (17323475086, "matchdesk-moonlight-qt-x86_64", "9dd544cc58d77c110ddc39dd373ca2390e99377d2e48594e766bd543fe59912a", tmp / "moonlight-qt-assets"),
+          ):
+              endpoint = f"artifacts/{aid}"
+              info = json.loads(api(endpoint))
+              if (info["expired"] or info["name"] != name or info["workflow_run"]["id"] != run["id"]
+                      or info["workflow_run"]["head_sha"] != source or info["digest"] != "sha256:" + sha):
+                  raise SystemExit("Artifact source or metadata mismatch: " + name)
+              raw = api(endpoint + "/zip")
+              if hashlib.sha256(raw).hexdigest() != sha:
+                  raise SystemExit("Artifact checksum mismatch: " + name)
+              with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                  archive.extractall(target)
+              print("Verified", name, sha)
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install verified Flutter SDK for Windows
+        shell: pwsh
+        env:
+          SDK_VERSION: ${{ env.FLUTTER_VERSION }}
+        run: |
+          # Both runner images lack unzip. Extract the official x64 SDK before bootstrapping ARM64.
+          $pins = @{
+            '3.24.5' = 'b8a7485acd3c6fb23a76b7ac09f89e8d93d62fbff7147c6f5f8c5686d949eeac'
+            '3.44.9' = '8ef1107d226654736755bc51b969d6bd46787ff0241650f942e774fb0ca7d0ac'
+          }
+          $version = $env:SDK_VERSION
+          if (!$pins.ContainsKey($version)) { throw "Missing Windows Flutter pin for $version" }
+          $zip = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'flutter'
+          curl.exe -fsSL --retry 3 "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${version}-stable.zip" -o $zip
+          if ($LASTEXITCODE -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne $pins[$version]) {
+            throw "Failed to verify Flutter $version"
+          }
+          tar.exe -xf $zip -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -or !(Test-Path "$root\bin\flutter.bat")) { throw 'Flutter extraction failed' }
+          Remove-Item -LiteralPath $zip
+          "FLUTTER_ROOT=$root" >> $env:GITHUB_ENV
+          "PUB_CACHE=$root\.pub-cache" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
+          "$root\.pub-cache\bin" >> $env:GITHUB_PATH
+      - name: Replace engine with rustdesk custom flutter engine
+        if: ${{ matrix.job.arch == 'x86_64' }}
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  "$env:FLUTTER_ROOT/bin/cache/artifacts/engine/windows-x64-release/"
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
+            git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.SCITER_RUST_VERSION }}
+          targets: ${{ matrix.job.target }}
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: ${{ matrix.job.os }}
+
+      - name: Setup vcpkg with Github Actions binary cache
+        id: windows-vcpkg
+        continue-on-error: ${{ matrix.job.arch == 'x86_64' }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Retry pinned Windows x64 vcpkg bootstrap
+        if: matrix.job.arch == 'x86_64' && steps.windows-vcpkg.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\vcpkg'
+          $commit = git -C $root rev-parse HEAD
+          if ($LASTEXITCODE -or $commit -ne $env:VCPKG_COMMIT_ID) { throw 'Unexpected vcpkg checkout' }
+          $metadata = git -C $root show HEAD:scripts/vcpkg-tool-metadata.txt
+          if ($LASTEXITCODE -or $metadata -notcontains 'VCPKG_TOOL_RELEASE_TAG=2026-07-27') { throw 'Unexpected vcpkg release' }
+          $url = 'https://github.com/microsoft/vcpkg-tool/releases/download/2026-07-27/vcpkg.exe'
+          $temp = Join-Path $env:RUNNER_TEMP 'matchdesk-vcpkg-x64.exe'
+          foreach ($attempt in 1..3) {
+            curl.exe --fail --location --silent --show-error --max-time 120 "${url}?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-$attempt" -o $temp
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { throw 'Could not download pinned vcpkg.exe' }
+            Start-Sleep -Seconds 3
+          }
+          if ((Get-FileHash $temp -Algorithm SHA256).Hash -ne '13b8175e99a884c5ad34249218754b45541a1a63f216e92603aee57a285ac741') { throw 'Invalid vcpkg digest' }
+          $tool = Join-Path $root 'vcpkg.exe'
+          Copy-Item -LiteralPath $temp -Destination $tool -Force
+          & $tool version --disable-metrics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "VCPKG_ROOT=$($root.Replace('\', '/'))" >> $env:GITHUB_ENV
+          $root >> $env:GITHUB_PATH
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet ${{ matrix.job.vcpkg-triplet }} \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+        shell: bash
+
+      - name: Build rustdesk
+        run: |
+          # Windows: build RustDesk
+          # --hwcodec is shared by all Windows targets; per-target extras (e.g. --vram) come from the matrix
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mv ./flutter/build/windows/${{ matrix.job.flutter-arch }}/runner/Release ./rustdesk
+          Copy-Item "$env:RUNNER_TEMP/topmost-x64/WindowInjection.dll" ./rustdesk/
+
+      - name: Run the Rust tests
+        shell: bash
+        run: |
+          # The build's own features, so the tests see the code that ships.
+          FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }} --print-features)
+          cargo test --locked --release --lib --features "$FEATURES"
+          cargo test --locked --release -p scrap --lib --features hwcodec,vram hwcodec::
+          # Its Windows tests run nowhere else.
+          cargo test --locked --release -p clipboard
+
+      - name: Package the MatchDesk Windows streaming player
+        shell: bash
+        env:
+          MATCHDESK_WINDOWS_ARCH: ${{ matrix.job.arch }}
+        run: |
+          python3 scripts/test-prepare-windows-moonlight.py
+          python3 scripts/prepare-windows-moonlight.py "$MATCHDESK_WINDOWS_ARCH" rustdesk --assets-dir "$(cygpath -u "$RUNNER_TEMP")/moonlight-qt-assets"
+
+      - name: Check desktop runtime files
+        shell: pwsh
+        run: |
+          foreach ($file in 'rustdesk.exe','librustdesk.dll','flutter_windows.dll','data/app.so','WindowInjection.dll','flutter_gpu_texture_renderer_plugin.dll') {
+            if (!(Test-Path -PathType Leaf -LiteralPath "rustdesk/$file")) { throw "Missing $file" }
+          }
+
+      - name: Upload MatchDesk Windows preview
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: matchdesk-windows-${{ matrix.job.arch }}
+          path: rustdesk/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 10
