@@ -964,7 +964,15 @@ pub fn fix_key_down_timeout_at_exit() {
 
 pub fn release_pressed_keys() {
     #[cfg(target_os = "macos")]
-    QUEUE.exec_async(|| fix_key_down_timeout(true));
+    QUEUE.exec_async(|| {
+        fix_key_down_timeout(true);
+        // Run after queued release_record_key closures in FIFO order to clear any latched OS modifiers.
+        QUEUE.exec_async(|| {
+            let mut en = ENIGO.lock().unwrap();
+            en.reset_flag();
+            fix_modifiers_macos(&[], &mut en, 0);
+        });
+    });
     #[cfg(not(target_os = "macos"))]
     fix_key_down_timeout(true);
 }
@@ -999,6 +1007,13 @@ fn record_key_to_key(record_key: u64) -> Option<Key> {
 
 pub fn release_device_modifiers() {
     let mut en = ENIGO.lock().unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        en.reset_flag();
+        fix_modifiers_macos(&[], &mut en, 0);
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
     for modifier in [
         Key::Shift,
         Key::Control,
@@ -1020,6 +1035,15 @@ fn release_record_key(record_key: KeysDown) {
     let func = move || match record_key {
         KeysDown::RdevKey(raw_key) => {
             simulate_(&EventType::KeyRelease(RdevKey::RawKey(raw_key)));
+            #[cfg(target_os = "macos")]
+            if let RawKey::MacVirtualKeycode(code) = raw_key {
+                if Enigo::is_modifier_keycode(code as u16) {
+                    ENIGO
+                        .lock()
+                        .unwrap()
+                        .release_modifier_keycode(code as u16, 0, false);
+                }
+            }
         }
         KeysDown::EnigoKey(key) => {
             if let Some(key) = record_key_to_key(key) {
@@ -1055,7 +1079,138 @@ pub(crate) fn fix_key_down_timeout(force: bool) {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+const MACOS_MODIFIER_GROUPS: [(ControlKey, ControlKey, Key, Key); 4] = [
+    (
+        ControlKey::Shift,
+        ControlKey::RShift,
+        Key::Shift,
+        Key::RightShift,
+    ),
+    (
+        ControlKey::Alt,
+        ControlKey::RAlt,
+        Key::Alt,
+        Key::RightAlt,
+    ),
+    (
+        ControlKey::Control,
+        ControlKey::RControl,
+        Key::Control,
+        Key::RightControl,
+    ),
+    (ControlKey::Meta, ControlKey::RWin, Key::Meta, Key::RWin),
+];
+
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+fn modifier_group_is_held(
+    modifiers: &[EnumOrUnknown<ControlKey>],
+    left: ControlKey,
+    right: ControlKey,
+    ck: i32,
+) -> bool {
+    ck == left.value()
+        || ck == right.value()
+        || modifiers.contains(&EnumOrUnknown::new(left))
+        || modifiers.contains(&EnumOrUnknown::new(right))
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+fn unpressed_modifier_groups(
+    modifiers: &[EnumOrUnknown<ControlKey>],
+    ck: i32,
+) -> [Option<(ControlKey, ControlKey, Key, Key)>; 4] {
+    let mut out = [None; 4];
+    for (slot, group) in out.iter_mut().zip(MACOS_MODIFIER_GROUPS.iter().copied()) {
+        if !modifier_group_is_held(modifiers, group.0, group.1, ck) {
+            *slot = Some(group);
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+fn plan_modifier_group_releases(
+    left_active: bool,
+    right_active: bool,
+    left_key: Key,
+    right_key: Key,
+) -> [Option<Key>; 2] {
+    match (left_active, right_active) {
+        (true, true) => [Some(left_key), Some(right_key)],
+        (true, false) => [Some(left_key), None],
+        (false, true) => [Some(right_key), None],
+        (false, false) => [None, None],
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+fn macos_modifier_virtual_keycode(key: Key) -> Option<KeyCode> {
+    match key {
+        Key::Shift => Some(rdev::kVK_Shift as KeyCode),
+        Key::RightShift => Some(rdev::kVK_RightShift as KeyCode),
+        Key::Alt | Key::Option => Some(rdev::kVK_Option as KeyCode),
+        Key::RightAlt => Some(rdev::kVK_RightOption as KeyCode),
+        Key::Control => Some(rdev::kVK_Control as KeyCode),
+        Key::RightControl => Some(rdev::kVK_RightControl as KeyCode),
+        Key::Meta => Some(rdev::kVK_Command as KeyCode),
+        Key::RWin => Some(rdev::kVK_RightCommand as KeyCode),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sync_macos_enigo_flags(en: &mut Enigo, modifiers: &[EnumOrUnknown<ControlKey>]) {
+    en.reset_flag();
+    for ck in modifiers {
+        if let Some(key) = KEY_MAP.get(&ck.value()) {
+            en.add_flag(key);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn fix_modifiers_macos(modifiers: &[EnumOrUnknown<ControlKey>], en: &mut Enigo, ck: i32) -> u64 {
+    let groups = unpressed_modifier_groups(modifiers, ck);
+    let clear_mask = groups
+        .iter()
+        .flatten()
+        .fold(0u64, |acc, &(_, _, left_key, _)| {
+            acc | Enigo::modifier_group_flag_mask(left_key)
+        });
+    if clear_mask == 0 {
+        return 0;
+    }
+
+    let mut released_mask = 0u64;
+    for &(left_ck, right_ck, left_key, right_key) in groups.iter().flatten() {
+        let left_active = en.get_key_state(left_key);
+        let right_active = en.get_key_state(right_key);
+        let planned = plan_modifier_group_releases(left_active, right_active, left_key, right_key);
+        let mut released_any = false;
+        for key in planned.into_iter().flatten() {
+            en.release_modifier_key(key, clear_mask, true);
+            if let Some(code) = macos_modifier_virtual_keycode(key) {
+                record_pressed_key(KeysDown::RdevKey(RawKey::MacVirtualKeycode(code)), false);
+            }
+            log::trace!("Fixed macOS modifier {:?}", key);
+            released_any = true;
+        }
+        if released_any {
+            record_pressed_key(KeysDown::EnigoKey(left_ck.value() as u64), false);
+            record_pressed_key(KeysDown::EnigoKey(right_ck.value() as u64), false);
+            released_mask |= Enigo::modifier_group_flag_mask(left_key);
+        }
+    }
+    released_mask
+}
+
 // e.g. current state of ctrl is down, but ctrl not in modifier, we should change ctrl to up, to make modifier state sync between remote and local
+#[cfg(not(target_os = "macos"))]
 #[inline]
 fn fix_modifier(
     modifiers: &[EnumOrUnknown<ControlKey>],
@@ -1070,34 +1225,42 @@ fn fix_modifier(
             return;
         }
         en.key_up(key1);
-        log::debug!("Fixed {:?}", key1);
+        log::trace!("Fixed {:?}", key1);
     }
 }
 
 fn fix_modifiers(modifiers: &[EnumOrUnknown<ControlKey>], en: &mut Enigo, ck: i32) {
-    if ck != ControlKey::Shift.value() {
-        fix_modifier(modifiers, ControlKey::Shift, Key::Shift, en);
+    #[cfg(target_os = "macos")]
+    {
+        fix_modifiers_macos(modifiers, en, ck);
+        return;
     }
-    if ck != ControlKey::RShift.value() {
-        fix_modifier(modifiers, ControlKey::Shift, Key::RightShift, en);
-    }
-    if ck != ControlKey::Alt.value() {
-        fix_modifier(modifiers, ControlKey::Alt, Key::Alt, en);
-    }
-    if ck != ControlKey::RAlt.value() {
-        fix_modifier(modifiers, ControlKey::Alt, Key::RightAlt, en);
-    }
-    if ck != ControlKey::Control.value() {
-        fix_modifier(modifiers, ControlKey::Control, Key::Control, en);
-    }
-    if ck != ControlKey::RControl.value() {
-        fix_modifier(modifiers, ControlKey::Control, Key::RightControl, en);
-    }
-    if ck != ControlKey::Meta.value() {
-        fix_modifier(modifiers, ControlKey::Meta, Key::Meta, en);
-    }
-    if ck != ControlKey::RWin.value() {
-        fix_modifier(modifiers, ControlKey::Meta, Key::RWin, en);
+    #[cfg(not(target_os = "macos"))]
+    {
+        if ck != ControlKey::Shift.value() {
+            fix_modifier(modifiers, ControlKey::Shift, Key::Shift, en);
+        }
+        if ck != ControlKey::RShift.value() {
+            fix_modifier(modifiers, ControlKey::Shift, Key::RightShift, en);
+        }
+        if ck != ControlKey::Alt.value() {
+            fix_modifier(modifiers, ControlKey::Alt, Key::Alt, en);
+        }
+        if ck != ControlKey::RAlt.value() {
+            fix_modifier(modifiers, ControlKey::Alt, Key::RightAlt, en);
+        }
+        if ck != ControlKey::Control.value() {
+            fix_modifier(modifiers, ControlKey::Control, Key::Control, en);
+        }
+        if ck != ControlKey::RControl.value() {
+            fix_modifier(modifiers, ControlKey::Control, Key::RightControl, en);
+        }
+        if ck != ControlKey::Meta.value() {
+            fix_modifier(modifiers, ControlKey::Meta, Key::Meta, en);
+        }
+        if ck != ControlKey::RWin.value() {
+            fix_modifier(modifiers, ControlKey::Meta, Key::RWin, en);
+        }
     }
 }
 
@@ -1316,21 +1479,33 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     en.set_ignore_flags(enigo_ignore_flags());
     #[cfg(not(target_os = "macos"))]
     let mut to_release = Vec::new();
+    #[cfg(target_os = "macos")]
+    if matches!(
+        evt_type,
+        MOUSE_TYPE_DOWN | MOUSE_TYPE_UP | MOUSE_TYPE_MOVE | MOUSE_TYPE_MOVE_RELATIVE
+    ) {
+        sync_macos_enigo_flags(&mut en, &evt.modifiers[..]);
+    }
     if evt_type == MOUSE_TYPE_DOWN {
-        fix_modifiers(&evt.modifiers[..], &mut en, 0);
         #[cfg(target_os = "macos")]
-        en.reset_flag();
-        for ref ck in evt.modifiers.iter() {
-            if let Some(key) = KEY_MAP.get(&ck.value()) {
-                #[cfg(target_os = "macos")]
-                en.add_flag(key);
-                #[cfg(not(target_os = "macos"))]
-                if key != &Key::CapsLock && key != &Key::NumLock {
-                    if !get_modifier_state(key.clone(), &mut en) {
-                        en.key_down(key.clone()).ok();
-                        #[cfg(windows)]
-                        modifier_sleep();
-                        to_release.push(key);
+        {
+            let cleared_mask = fix_modifiers_macos(&evt.modifiers[..], &mut en, 0);
+            if cleared_mask != 0 {
+                en.set_clear_flags_mask(cleared_mask);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            fix_modifiers(&evt.modifiers[..], &mut en, 0);
+            for ref ck in evt.modifiers.iter() {
+                if let Some(key) = KEY_MAP.get(&ck.value()) {
+                    if key != &Key::CapsLock && key != &Key::NumLock {
+                        if !get_modifier_state(key.clone(), &mut en) {
+                            en.key_down(key.clone()).ok();
+                            #[cfg(windows)]
+                            modifier_sleep();
+                            to_release.push(key);
+                        }
                     }
                 }
             }
@@ -1488,6 +1663,8 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         }
         _ => {}
     }
+    #[cfg(target_os = "macos")]
+    en.set_clear_flags_mask(0);
     #[cfg(not(target_os = "macos"))]
     for key in to_release {
         en.key_up(key.clone());
@@ -1594,6 +1771,9 @@ pub async fn lock_screen() {
             handle_key(&key_event);
             key_event.down = false;
             handle_key(&key_event);
+            QUEUE.exec_async(|| {
+                ENIGO.lock().unwrap().reset_flag();
+            });
         });
     } else {
     crate::platform::lock_screen();
@@ -1663,6 +1843,13 @@ fn sim_rdev_rawkey_position(code: KeyCode, keydown: bool) {
         EventType::KeyRelease(RdevKey::RawKey(rawkey))
     };
     simulate_(&event_type);
+    #[cfg(target_os = "macos")]
+    if !keydown && Enigo::is_modifier_keycode(code as u16) {
+        let mut en = ENIGO.lock().unwrap();
+        if en.is_modifier_keycode_active_in_hid(code as u16) {
+            en.release_modifier_keycode(code as u16, 0, false);
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -2860,5 +3047,60 @@ mod peer_abs_sample_tests {
         assert!(s.age_ms < 1_000);
         note_pointer_moved_without_absolute_sample();
         assert_eq!(last_peer_abs_sample(), None);
+    }
+}
+
+#[cfg(test)]
+mod macos_modifier_reconcile_tests {
+    use super::*;
+
+    #[test]
+    fn held_command_or_rwin_is_preserved_while_unpressed_modifiers_are_candidates() {
+        // Intentional Cmd+Click: Meta in modifiers must not be reconciled away.
+        let cmd_click = [EnumOrUnknown::new(ControlKey::Meta)];
+        let unpressed = unpressed_modifier_groups(&cmd_click, 0);
+        assert!(unpressed.iter().flatten().all(|g| g.0 != ControlKey::Meta));
+        assert!(unpressed.iter().flatten().any(|g| g.0 == ControlKey::Shift));
+
+        // Right Command in modifiers also protects the Command group.
+        let rwin_click = [EnumOrUnknown::new(ControlKey::RWin)];
+        let unpressed = unpressed_modifier_groups(&rwin_click, 0);
+        assert!(unpressed.iter().flatten().all(|g| g.0 != ControlKey::Meta));
+
+        // Plain click with empty modifiers marks every modifier group for stuck-key cleanup.
+        let plain_click = unpressed_modifier_groups(&[], 0);
+        assert_eq!(plain_click.iter().flatten().count(), 4);
+    }
+
+    #[test]
+    fn pressing_left_or_right_modifier_does_not_release_its_own_group() {
+        // Legacy repeat of ControlKey::Meta arrives with empty modifiers and ck = Meta;
+        // neither Key::Meta nor Key::RWin may be marked for release.
+        let on_meta = unpressed_modifier_groups(&[], ControlKey::Meta.value());
+        assert!(on_meta.iter().flatten().all(|g| g.0 != ControlKey::Meta));
+        assert!(on_meta.iter().flatten().any(|g| g.0 == ControlKey::Control));
+
+        let on_rwin = unpressed_modifier_groups(&[], ControlKey::RWin.value());
+        assert!(on_rwin.iter().flatten().all(|g| g.0 != ControlKey::Meta));
+    }
+
+    #[test]
+    fn release_plan_targets_only_active_sides() {
+        assert_eq!(
+            plan_modifier_group_releases(true, false, Key::Meta, Key::RWin),
+            [Some(Key::Meta), None]
+        );
+        assert_eq!(
+            plan_modifier_group_releases(false, true, Key::Meta, Key::RWin),
+            [Some(Key::RWin), None]
+        );
+        assert_eq!(
+            plan_modifier_group_releases(true, true, Key::Meta, Key::RWin),
+            [Some(Key::Meta), Some(Key::RWin)]
+        );
+        assert_eq!(
+            plan_modifier_group_releases(false, false, Key::Meta, Key::RWin),
+            [None, None]
+        );
     }
 }

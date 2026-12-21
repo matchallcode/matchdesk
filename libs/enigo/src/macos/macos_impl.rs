@@ -88,6 +88,127 @@ extern "C" {
         ...
     ) -> *mut MyCGEvent;
     fn CGEventSourceKeyState(stateID: i32, key: u16) -> bool;
+    fn CGEventSourceFlagsState(stateID: i32) -> u64;
+}
+
+const CG_EVENT_SOURCE_STATE_COMBINED_SESSION: i32 = 0;
+const CG_EVENT_SOURCE_STATE_HID_SYSTEM: i32 = 1;
+
+// Device-dependent modifier flag bits from IOKit/hidsystem/IOLLEvent.h.
+const NX_DEVICELCTLKEYMASK: u64 = 0x0000_0001;
+const NX_DEVICELSHIFTKEYMASK: u64 = 0x0000_0002;
+const NX_DEVICERSHIFTKEYMASK: u64 = 0x0000_0004;
+const NX_DEVICELCMDKEYMASK: u64 = 0x0000_0008;
+const NX_DEVICERCMDKEYMASK: u64 = 0x0000_0010;
+const NX_DEVICELALTKEYMASK: u64 = 0x0000_0020;
+const NX_DEVICERALTKEYMASK: u64 = 0x0000_0040;
+const NX_DEVICERCTLKEYMASK: u64 = 0x0000_2000;
+
+#[inline]
+fn preserved_modifier_flags_mask() -> u64 {
+    CGEventFlags::CGEventFlagAlphaShift.bits()
+        | CGEventFlags::CGEventFlagShift.bits()
+        | CGEventFlags::CGEventFlagControl.bits()
+        | CGEventFlags::CGEventFlagAlternate.bits()
+        | CGEventFlags::CGEventFlagCommand.bits()
+        | NX_DEVICELCTLKEYMASK
+        | NX_DEVICELSHIFTKEYMASK
+        | NX_DEVICERSHIFTKEYMASK
+        | NX_DEVICELCMDKEYMASK
+        | NX_DEVICERCMDKEYMASK
+        | NX_DEVICELALTKEYMASK
+        | NX_DEVICERALTKEYMASK
+        | NX_DEVICERCTLKEYMASK
+}
+
+#[inline]
+#[allow(non_upper_case_globals)]
+fn modifier_flag_masks(keycode: CGKeyCode) -> Option<(u64, u64, u64)> {
+    match keycode {
+        kVK_Command => Some((
+            CGEventFlags::CGEventFlagCommand.bits(),
+            NX_DEVICELCMDKEYMASK,
+            NX_DEVICERCMDKEYMASK,
+        )),
+        kVK_RIGHT_COMMAND => Some((
+            CGEventFlags::CGEventFlagCommand.bits(),
+            NX_DEVICERCMDKEYMASK,
+            NX_DEVICELCMDKEYMASK,
+        )),
+        kVK_Shift => Some((
+            CGEventFlags::CGEventFlagShift.bits(),
+            NX_DEVICELSHIFTKEYMASK,
+            NX_DEVICERSHIFTKEYMASK,
+        )),
+        kVK_RightShift => Some((
+            CGEventFlags::CGEventFlagShift.bits(),
+            NX_DEVICERSHIFTKEYMASK,
+            NX_DEVICELSHIFTKEYMASK,
+        )),
+        kVK_Control => Some((
+            CGEventFlags::CGEventFlagControl.bits(),
+            NX_DEVICELCTLKEYMASK,
+            NX_DEVICERCTLKEYMASK,
+        )),
+        kVK_RightControl => Some((
+            CGEventFlags::CGEventFlagControl.bits(),
+            NX_DEVICERCTLKEYMASK,
+            NX_DEVICELCTLKEYMASK,
+        )),
+        kVK_Option => Some((
+            CGEventFlags::CGEventFlagAlternate.bits(),
+            NX_DEVICELALTKEYMASK,
+            NX_DEVICERALTKEYMASK,
+        )),
+        kVK_RightOption => Some((
+            CGEventFlags::CGEventFlagAlternate.bits(),
+            NX_DEVICERALTKEYMASK,
+            NX_DEVICELALTKEYMASK,
+        )),
+        _ => None,
+    }
+}
+
+#[inline]
+fn is_modifier_active_in_flags(keycode: CGKeyCode, raw_flags: u64) -> bool {
+    let Some((group_mask, side_mask, peer_side_mask)) = modifier_flag_masks(keycode) else {
+        return false;
+    };
+    (raw_flags & side_mask) != 0
+        || ((raw_flags & group_mask) != 0 && (raw_flags & peer_side_mask) == 0)
+}
+
+#[inline]
+fn clear_modifier_flags_raw(raw_flags: u64, keycode: CGKeyCode, clear_group: bool) -> u64 {
+    let Some((group_mask, side_mask, peer_side_mask)) = modifier_flag_masks(keycode) else {
+        return raw_flags;
+    };
+    if clear_group {
+        raw_flags & !(group_mask | side_mask | peer_side_mask)
+    } else {
+        let mut next = raw_flags & !side_mask;
+        if (next & peer_side_mask) == 0 {
+            next &= !group_mask;
+        }
+        next
+    }
+}
+
+#[inline]
+fn compute_modifier_release_flags(
+    event_flags: u64,
+    system_flags: u64,
+    enigo_flags: u64,
+    ignore_flags: bool,
+    keycode: CGKeyCode,
+    clear_group: bool,
+    extra_clear_mask: u64,
+) -> u64 {
+    let mut flags = event_flags | (system_flags & preserved_modifier_flags_mask());
+    if !ignore_flags {
+        flags |= enigo_flags;
+    }
+    clear_modifier_flags_raw(flags, keycode, clear_group) & !extra_clear_mask
 }
 
 #[repr(C)]
@@ -115,6 +236,7 @@ pub struct Enigo {
     mouse_event_number: i64,
     ignore_flags: bool,
     flags: CGEventFlags,
+    clear_flags_mask: u64,
     char_to_vkey_map: Map<String, Map<char, CGKeyCode>>,
 }
 
@@ -122,6 +244,122 @@ impl Enigo {
     /// Set if ignore flags when posting events.
     pub fn set_ignore_flags(&mut self, ignore: bool) {
         self.ignore_flags = ignore;
+    }
+
+    /// Set a temporary bitmask of modifier flags to strip from posted events even when
+    /// `ignore_flags` is enabled (used right after releasing stuck modifiers to guard
+    /// against asynchronous WindowServer flag updates on the immediately following click).
+    pub fn set_clear_flags_mask(&mut self, mask: u64) {
+        self.clear_flags_mask = mask;
+    }
+
+    /// Return whether a macOS virtual keycode corresponds to a modifier key.
+    pub fn is_modifier_keycode(keycode: u16) -> bool {
+        modifier_flag_masks(keycode).is_some()
+    }
+
+    /// Return the combined device-independent and left/right device-dependent CGEventFlags
+    /// bitmask for a modifier `Key`, or `0` for non-modifier keys.
+    pub fn modifier_group_flag_mask(key: Key) -> u64 {
+        let keycode = match key {
+            Key::Shift | Key::RightShift => kVK_Shift,
+            Key::Control | Key::RightControl => kVK_Control,
+            Key::Alt | Key::Option | Key::RightAlt => kVK_Option,
+            Key::Meta | Key::RWin | Key::Command | Key::Super | Key::Windows => kVK_Command,
+            _ => return 0,
+        };
+        modifier_flag_masks(keycode)
+            .map(|(group_mask, side_mask, peer_side_mask)| group_mask | side_mask | peer_side_mask)
+            .unwrap_or(0)
+    }
+
+    /// Return whether a macOS modifier virtual keycode is currently down or latched in
+    /// `HIDSystemState`.
+    pub fn is_modifier_keycode_active_in_hid(&self, keycode: u16) -> bool {
+        if modifier_flag_masks(keycode).is_none() {
+            return false;
+        }
+        unsafe {
+            CGEventSourceKeyState(CG_EVENT_SOURCE_STATE_HID_SYSTEM, keycode)
+                || is_modifier_active_in_flags(
+                    keycode,
+                    CGEventSourceFlagsState(CG_EVENT_SOURCE_STATE_HID_SYSTEM),
+                )
+        }
+    }
+
+    /// Release a macOS modifier virtual keycode by posting a `FlagsChanged` event whose
+    /// modifier bits are explicitly cleared while preserving all other active modifiers.
+    pub fn release_modifier_keycode(
+        &mut self,
+        keycode: u16,
+        extra_clear_mask: u64,
+        clear_group: bool,
+    ) {
+        if modifier_flag_masks(keycode).is_none() {
+            return;
+        }
+        let Some(src) = self.event_source.as_ref() else {
+            hbb_common::throttled_log!(
+                KEYBOARD_ERROR_LOG_INTERVAL,
+                error,
+                "Failed to inject macOS Enigo modifier key-up: event source is not initialized"
+            );
+            return;
+        };
+
+        let (session_key, hid_key, session_flags, hid_flags) = unsafe {
+            (
+                CGEventSourceKeyState(CG_EVENT_SOURCE_STATE_COMBINED_SESSION, keycode),
+                CGEventSourceKeyState(CG_EVENT_SOURCE_STATE_HID_SYSTEM, keycode),
+                CGEventSourceFlagsState(CG_EVENT_SOURCE_STATE_COMBINED_SESSION),
+                CGEventSourceFlagsState(CG_EVENT_SOURCE_STATE_HID_SYSTEM),
+            )
+        };
+        let session_active = session_key || is_modifier_active_in_flags(keycode, session_flags);
+        let hid_active = hid_key || is_modifier_active_in_flags(keycode, hid_flags);
+        let session_only = session_active && !hid_active;
+
+        let updated_self_flags =
+            clear_modifier_flags_raw(self.flags.bits(), keycode, clear_group) & !extra_clear_mask;
+        self.flags = unsafe { CGEventFlags::from_bits_unchecked(updated_self_flags) };
+
+        if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), keycode, false) {
+            event.set_type(CGEventType::FlagsChanged);
+            let cleaned_flags = compute_modifier_release_flags(
+                event.get_flags().bits(),
+                session_flags | hid_flags,
+                self.flags.bits(),
+                self.ignore_flags,
+                keycode,
+                clear_group,
+                extra_clear_mask,
+            );
+            event.set_flags(unsafe { CGEventFlags::from_bits_unchecked(cleaned_flags) });
+            event.set_integer_value_field(
+                EventField::EVENT_SOURCE_USER_DATA,
+                ENIGO_INPUT_EXTRA_VALUE,
+            );
+            event.post(CGEventTapLocation::HID);
+            if session_only {
+                event.post(CGEventTapLocation::Session);
+            }
+        } else {
+            hbb_common::throttled_log!(
+                KEYBOARD_ERROR_LOG_INTERVAL,
+                error,
+                "Failed to inject macOS Enigo modifier key-up: could not create keyboard event"
+            );
+        }
+    }
+
+    /// Release a macOS modifier `Key` with an optional extra bitmask of unpressed modifiers to
+    /// clear simultaneously.
+    pub fn release_modifier_key(&mut self, key: Key, extra_clear_mask: u64, clear_group: bool) {
+        let code = self.key_to_keycode(key);
+        if code != u16::MAX {
+            self.release_modifier_keycode(code, extra_clear_mask, clear_group);
+        }
     }
 
     ///
@@ -133,10 +371,12 @@ impl Enigo {
     pub fn add_flag(&mut self, key: &Key) {
         let flag = match key {
             &Key::CapsLock => CGEventFlags::CGEventFlagAlphaShift,
-            &Key::Shift => CGEventFlags::CGEventFlagShift,
-            &Key::Control => CGEventFlags::CGEventFlagControl,
-            &Key::Alt => CGEventFlags::CGEventFlagAlternate,
-            &Key::Meta => CGEventFlags::CGEventFlagCommand,
+            &Key::Shift | &Key::RightShift => CGEventFlags::CGEventFlagShift,
+            &Key::Control | &Key::RightControl => CGEventFlags::CGEventFlagControl,
+            &Key::Alt | &Key::Option | &Key::RightAlt => CGEventFlags::CGEventFlagAlternate,
+            &Key::Meta | &Key::RWin | &Key::Command | &Key::Super | &Key::Windows => {
+                CGEventFlags::CGEventFlagCommand
+            }
             &Key::NumLock => CGEventFlags::CGEventFlagNumericPad,
             _ => CGEventFlags::CGEventFlagNull,
         };
@@ -165,6 +405,9 @@ impl Enigo {
     fn post_event(&self, event: CGEvent, force_flags: bool) {
         if !self.ignore_flags && (force_flags || self.flags != CGEventFlags::CGEventFlagNull) {
             event.set_flags(self.flags);
+        } else if self.clear_flags_mask != 0 {
+            let cleaned = event.get_flags().bits() & !self.clear_flags_mask;
+            event.set_flags(unsafe { CGEventFlags::from_bits_unchecked(cleaned) });
         }
         // Mouse events go out without the tag: some apps (e.g. Claude Duet) ignore
         // mouse events that carry one. Privacy mode still lets them through, as it
@@ -213,6 +456,7 @@ impl Default for Enigo {
             last_click_time: None,
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
+            clear_flags_mask: 0,
             char_to_vkey_map: Default::default(),
         }
     }
@@ -539,6 +783,11 @@ impl KeyboardControllable for Enigo {
                 error,
                 "Cannot map macOS Enigo key-up to a keycode"
             );
+            return;
+        }
+        if modifier_flag_masks(code).is_some() {
+            self.release_modifier_keycode(code, 0, false);
+            return;
         }
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), code, false) {
@@ -561,7 +810,22 @@ impl KeyboardControllable for Enigo {
 
     fn get_key_state(&mut self, key: Key) -> bool {
         let keycode = self.key_to_keycode(key);
-        unsafe { CGEventSourceKeyState(1, keycode) }
+        if keycode == u16::MAX {
+            return false;
+        }
+        unsafe {
+            if CGEventSourceKeyState(CG_EVENT_SOURCE_STATE_COMBINED_SESSION, keycode)
+                || CGEventSourceKeyState(CG_EVENT_SOURCE_STATE_HID_SYSTEM, keycode)
+            {
+                return true;
+            }
+            if modifier_flag_masks(keycode).is_some() {
+                let flags = CGEventSourceFlagsState(CG_EVENT_SOURCE_STATE_COMBINED_SESSION)
+                    | CGEventSourceFlagsState(CG_EVENT_SOURCE_STATE_HID_SYSTEM);
+                return is_modifier_active_in_flags(keycode, flags);
+            }
+            false
+        }
     }
 }
 
@@ -959,3 +1223,105 @@ fn get_map(name: &str, layout: *const u8) -> Map<char, CGKeyCode> {
     map
 }
 unsafe impl Send for Enigo {}
+
+#[cfg(test)]
+mod macos_modifier_tests {
+    use super::*;
+
+    const SYSTEM_EVENT_FLAG: u64 = 0x2000_0000;
+
+    #[test]
+    fn modifier_flag_detection_distinguishes_sides_and_latched_group_bits() {
+        let left_cmd =
+            SYSTEM_EVENT_FLAG | CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICELCMDKEYMASK;
+        assert!(is_modifier_active_in_flags(kVK_Command, left_cmd));
+        assert!(!is_modifier_active_in_flags(kVK_RIGHT_COMMAND, left_cmd));
+
+        let right_cmd =
+            SYSTEM_EVENT_FLAG | CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICERCMDKEYMASK;
+        assert!(!is_modifier_active_in_flags(kVK_Command, right_cmd));
+        assert!(is_modifier_active_in_flags(kVK_RIGHT_COMMAND, right_cmd));
+
+        // Latched Command flag without a side-specific bit (e.g. from Legacy set_flags).
+        let latched_cmd = SYSTEM_EVENT_FLAG | CGEventFlags::CGEventFlagCommand.bits();
+        assert!(is_modifier_active_in_flags(kVK_Command, latched_cmd));
+        assert!(is_modifier_active_in_flags(kVK_RIGHT_COMMAND, latched_cmd));
+
+        let shift_only =
+            SYSTEM_EVENT_FLAG | CGEventFlags::CGEventFlagShift.bits() | NX_DEVICELSHIFTKEYMASK;
+        assert!(!is_modifier_active_in_flags(kVK_Command, shift_only));
+        assert!(!is_modifier_active_in_flags(kVK_RIGHT_COMMAND, shift_only));
+        assert!(is_modifier_active_in_flags(kVK_Shift, shift_only));
+    }
+
+    #[test]
+    fn releasing_stuck_command_preserves_other_active_modifiers_in_map_and_legacy_modes() {
+        let shift_bits = CGEventFlags::CGEventFlagShift.bits() | NX_DEVICELSHIFTKEYMASK;
+        let cmd_bits = CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICELCMDKEYMASK;
+        let ctrl_bits = CGEventFlags::CGEventFlagControl.bits() | NX_DEVICELCTLKEYMASK;
+        let stuck_cmd_and_ctrl_with_shift = SYSTEM_EVENT_FLAG | shift_bits | cmd_bits | ctrl_bits;
+
+        let clear_cmd_and_ctrl = Enigo::modifier_group_flag_mask(Key::Meta)
+            | Enigo::modifier_group_flag_mask(Key::Control);
+
+        // Map/Translate mode (ignore_flags = true): clearing stuck Command+Control keeps Shift.
+        let map_cleaned = compute_modifier_release_flags(
+            stuck_cmd_and_ctrl_with_shift,
+            stuck_cmd_and_ctrl_with_shift,
+            0,
+            true,
+            kVK_Command,
+            true,
+            clear_cmd_and_ctrl,
+        );
+        assert_eq!(map_cleaned, SYSTEM_EVENT_FLAG | shift_bits);
+
+        // Legacy mode (ignore_flags = false): even if Enigo cached Shift, stuck Command+Control are cleared.
+        let legacy_cleaned = compute_modifier_release_flags(
+            SYSTEM_EVENT_FLAG | cmd_bits,
+            stuck_cmd_and_ctrl_with_shift,
+            CGEventFlags::CGEventFlagShift.bits(),
+            false,
+            kVK_Command,
+            true,
+            clear_cmd_and_ctrl,
+        );
+        assert_eq!(legacy_cleaned, SYSTEM_EVENT_FLAG | shift_bits);
+
+        // Releasing only Left Command while Right Command is still held preserves Command group bit.
+        let both_cmds = SYSTEM_EVENT_FLAG
+            | CGEventFlags::CGEventFlagCommand.bits()
+            | NX_DEVICELCMDKEYMASK
+            | NX_DEVICERCMDKEYMASK;
+        assert_eq!(
+            clear_modifier_flags_raw(both_cmds, kVK_Command, false),
+            SYSTEM_EVENT_FLAG | CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICERCMDKEYMASK
+        );
+        assert_eq!(
+            clear_modifier_flags_raw(both_cmds, kVK_Command, true),
+            SYSTEM_EVENT_FLAG
+        );
+    }
+
+    #[test]
+    fn private_cgevent_modifier_release_is_flags_changed_without_stuck_command() {
+        let src = CGEventSource::new(CGEventSourceStateID::Private).expect("private CGEventSource");
+        let event = CGEvent::new_keyboard_event(src, kVK_Command, false).expect("keyboard event");
+        event.set_type(CGEventType::FlagsChanged);
+        let shift_bits = CGEventFlags::CGEventFlagShift.bits() | NX_DEVICELSHIFTKEYMASK;
+        let cmd_bits = CGEventFlags::CGEventFlagCommand.bits() | NX_DEVICELCMDKEYMASK;
+        let cleaned = compute_modifier_release_flags(
+            event.get_flags().bits() | cmd_bits | shift_bits,
+            SYSTEM_EVENT_FLAG | cmd_bits | shift_bits,
+            0,
+            true,
+            kVK_Command,
+            true,
+            Enigo::modifier_group_flag_mask(Key::Meta),
+        );
+        event.set_flags(unsafe { CGEventFlags::from_bits_unchecked(cleaned) });
+        assert!(matches!(event.get_type(), CGEventType::FlagsChanged));
+        assert_eq!(event.get_flags().bits() & cmd_bits, 0);
+        assert_eq!(event.get_flags().bits() & shift_bits, shift_bits);
+    }
+}
