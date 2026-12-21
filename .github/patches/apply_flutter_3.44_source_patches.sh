@@ -8,6 +8,13 @@
 # 3.24.5, where the old names/versions are required, so these changes are kept OUT of the
 # committed sources and applied here instead.
 #
+# 3.44 also makes desktop text fields select all their text each time they regain focus, which
+# 3.24 did only on web. A dialog stacked on another (the 2FA code over the login dialog) bounces
+# focus on every rebuild, so each typed digit replaced the last
+# (https://github.com/rustdesk/rustdesk/issues/17143), and refreshing remote ID suggestions also
+# re-selected the remote ID text (#17419). DialogTextField and ConnectionPage keep 3.24's desktop
+# behavior; 3.24 has no selectAllOnFocus parameter, hence the patch.
+#
 # Used by BOTH arm64 builds (flutter-build.yml) and their shared bridge artifact (bridge.yml) so
 # they share an identical 3.44 source state -- the generated *.freezed.dart must compile against
 # the same Flutter/freezed version the arm64 builds resolve.
@@ -23,6 +30,8 @@ set -euo pipefail
 readonly NO_MATCHES=0
 readonly SINGLE_MATCH=1
 readonly THEME_SOURCE=flutter/lib/common.dart
+readonly DIALOG_SOURCE=flutter/lib/common/widgets/dialog.dart
+readonly CONNECTION_PAGE=flutter/lib/desktop/pages/connection_page.dart
 readonly THEME_TYPES=(CardTheme DialogTheme TabBarTheme)
 
 has_exact_count() {
@@ -53,6 +62,14 @@ validate_patch_inputs() {
     echo "Flutter 3.44 source patch input is missing or unreadable: flutter/pubspec.yaml" >&2
     return 1
   fi
+  if [[ ! -f "$DIALOG_SOURCE" || ! -r "$DIALOG_SOURCE" ]]; then
+    echo "Flutter 3.44 source patch input is missing or unreadable: $DIALOG_SOURCE" >&2
+    return 1
+  fi
+  if [[ ! -f "$CONNECTION_PAGE" || ! -r "$CONNECTION_PAGE" ]]; then
+    echo "Flutter 3.44 source patch input is missing or unreadable: $CONNECTION_PAGE" >&2
+    return 1
+  fi
 }
 
 is_complete_patch_state() {
@@ -60,7 +77,9 @@ is_complete_patch_state() {
     has_exact_count "$SINGLE_MATCH" 'extended_text: 15.0.2' flutter/pubspec.yaml &&
     has_exact_count "$SINGLE_MATCH" 'google_fonts: ^8.1.0' flutter/pubspec.yaml &&
     has_exact_count "$NO_MATCHES" 'extended_text: 14.0.0' flutter/pubspec.yaml &&
-    has_exact_count "$NO_MATCHES" 'google_fonts: ^6.2.1' flutter/pubspec.yaml
+    has_exact_count "$NO_MATCHES" 'google_fonts: ^6.2.1' flutter/pubspec.yaml &&
+    has_exact_count "$SINGLE_MATCH" 'selectAllOnFocus: isDesktop ? false : null,' "$DIALOG_SOURCE" &&
+    has_exact_count "$SINGLE_MATCH" 'selectAllOnFocus: isDesktop ? false : null,' "$CONNECTION_PAGE"
 }
 
 is_unpatched_state() {
@@ -68,7 +87,11 @@ is_unpatched_state() {
     has_exact_count "$SINGLE_MATCH" 'extended_text: 14.0.0' flutter/pubspec.yaml &&
     has_exact_count "$SINGLE_MATCH" 'google_fonts: ^6.2.1' flutter/pubspec.yaml &&
     has_exact_count "$NO_MATCHES" 'extended_text: 15.0.2' flutter/pubspec.yaml &&
-    has_exact_count "$NO_MATCHES" 'google_fonts: ^8.1.0' flutter/pubspec.yaml
+    has_exact_count "$NO_MATCHES" 'google_fonts: ^8.1.0' flutter/pubspec.yaml &&
+    has_exact_count "$SINGLE_MATCH" 'inputFormatters: inputFormatters,' "$DIALOG_SOURCE" &&
+    has_exact_count "$NO_MATCHES" 'selectAllOnFocus' "$DIALOG_SOURCE" &&
+    has_exact_count "$SINGLE_MATCH" 'controller: fieldTextEditingController,' "$CONNECTION_PAGE" &&
+    has_exact_count "$NO_MATCHES" 'selectAllOnFocus' "$CONNECTION_PAGE"
 }
 
 if ! validate_patch_inputs; then
@@ -77,7 +100,7 @@ fi
 
 if is_complete_patch_state; then
   echo "Flutter 3.44 source patches already applied."
-  git --no-pager diff -- flutter/lib/common.dart flutter/pubspec.yaml
+  git --no-pager diff -- "$THEME_SOURCE" "$DIALOG_SOURCE" "$CONNECTION_PAGE" flutter/pubspec.yaml
   exit 0
 fi
 
@@ -93,6 +116,12 @@ done
 # Dependency bumps required by the newer Dart/Flutter:
 sed -i 's/extended_text: 14.0.0/extended_text: 15.0.2/' flutter/pubspec.yaml
 sed -i 's/google_fonts: \^6.2.1/google_fonts: ^8.1.0/' flutter/pubspec.yaml
+# DialogTextField keeps the caret when a desktop field regains focus (#17146):
+sed -i 's/inputFormatters: inputFormatters,/inputFormatters: inputFormatters,\
+                selectAllOnFocus: isDesktop ? false : null,/' "$DIALOG_SOURCE"
+# Remote ID field keeps the caret when peer suggestions refresh (#17419):
+sed -i 's/controller: fieldTextEditingController,/controller: fieldTextEditingController,\
+                  selectAllOnFocus: isDesktop ? false : null,/' "$CONNECTION_PAGE"
 
 # Fail loudly if any expected substitution did not produce the complete state.
 if ! is_complete_patch_state; then
@@ -100,4 +129,4 @@ if ! is_complete_patch_state; then
   exit 1
 fi
 
-git --no-pager diff -- flutter/lib/common.dart flutter/pubspec.yaml
+git --no-pager diff -- "$THEME_SOURCE" "$DIALOG_SOURCE" "$CONNECTION_PAGE" flutter/pubspec.yaml
