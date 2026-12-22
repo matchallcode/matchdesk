@@ -10,18 +10,24 @@ pub struct Capturer {
 
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
+        let (width, height) = (display.width(), display.height());
+        if width == 0 || height == 0 || !display.is_online() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         let frame = Arc::new(Mutex::new(None));
 
-        let f = frame.clone();
+        let f = Arc::downgrade(&frame);
         let inner = quartz::Capturer::new(
             display.0,
-            display.width(),
-            display.height(),
+            width,
+            height,
             quartz::PixelFormat::Argb8888,
             Default::default(),
             move |inner| {
-                if let Ok(mut f) = f.lock() {
-                    *f = Some(inner);
+                if let Some(f) = f.upgrade() {
+                    if let Ok(mut f) = f.lock() {
+                        *f = Some(inner);
+                    }
                 }
             },
         )
@@ -32,6 +38,10 @@ impl Capturer {
             frame,
             saved_raw_data: Vec::new(),
         })
+    }
+
+    pub fn pending_stops() -> usize {
+        quartz::Capturer::pending_stops()
     }
 
     pub fn width(&self) -> usize {
@@ -45,6 +55,9 @@ impl Capturer {
 
 impl crate::TraitCapturer for Capturer {
     fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+        if self.inner.needs_restart() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         match self.frame.try_lock() {
             Ok(mut handle) => {
                 // The owned frame keeps its IOSurface alive. Let the callback
@@ -55,7 +68,7 @@ impl crate::TraitCapturer for Capturer {
                 match frame {
                     Some(mut frame) => {
                         crate::would_block_if_equal(&mut self.saved_raw_data, frame.inner())?;
-                        frame.surface_to_bgra(self.height());
+                        frame.surface_to_bgra(self.width(), self.height())?;
                         Ok(Frame::PixelBuffer(PixelBuffer {
                             source: PixelSource::Screen(frame),
                             width: self.width(),

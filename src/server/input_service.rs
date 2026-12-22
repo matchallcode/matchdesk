@@ -1474,6 +1474,13 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     crate::platform::windows::try_change_desktop();
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    #[cfg(target_os = "macos")]
+    if matches!(
+        evt_type,
+        MOUSE_TYPE_DOWN | MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD
+    ) {
+        super::video_service::note_interaction();
+    }
     let mut en = ENIGO.lock().unwrap();
     #[cfg(target_os = "macos")]
     en.set_ignore_flags(enigo_ignore_flags());
@@ -2702,6 +2709,10 @@ pub fn handle_key_(evt: &KeyEvent) {
         return;
     }
 
+    #[cfg(target_os = "macos")]
+    if evt.down || evt.press {
+        super::video_service::note_interaction();
+    }
     #[cfg(target_os = "linux")]
     super::uinput::prepare_layout(evt);
 

@@ -66,6 +66,10 @@ pub const OPTION_REFRESH: &'static str = "refresh";
 
 #[cfg(target_os = "macos")]
 mod mac_pacing;
+#[cfg(target_os = "macos")]
+mod mac_recovery;
+#[cfg(target_os = "macos")]
+pub(super) use mac_recovery::note_interaction;
 mod static_refresh;
 mod target_rate;
 
@@ -463,6 +467,9 @@ fn get_capturer_monitor(
         }
     }
 
+    #[cfg(target_os = "macos")]
+    let mut displays = crate::display_service::try_get_displays()?;
+    #[cfg(not(target_os = "macos"))]
     let mut displays = Display::all()?;
     let ndisplay = displays.len();
     if ndisplay <= current {
@@ -598,6 +605,8 @@ fn get_capturer(
 }
 
 fn run(vs: VideoService) -> ResultType<()> {
+    #[cfg(target_os = "macos")]
+    let mut monitor = vs.source.is_monitor().then(mac_recovery::Monitor::new);
     let mut _raii = Raii::new(vs.idx, vs.sp.name());
     // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
     //
@@ -768,6 +777,13 @@ fn run(vs: VideoService) -> ResultType<()> {
     while sp.ok() {
         #[cfg(target_os = "macos")]
         let loop_start = Instant::now();
+        #[cfg(target_os = "macos")]
+        if let Some(watch) = &mut monitor {
+            if watch.needs_restart(encoder_warmed_up, c.ndisplay == 1) {
+                try_broadcast_display_changed(&sp, display_idx, &c, true)?;
+                bail!("SWITCH");
+            }
+        }
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
         check_qos(
@@ -856,6 +872,15 @@ fn run(vs: VideoService) -> ResultType<()> {
                 }
                 repeat_encode_counter = 0;
                 if frame.valid() {
+                    #[cfg(target_os = "macos")]
+                    if vs.source.is_monitor() {
+                        // The mode may have changed between enumeration and stream creation.
+                        if let scrap::Frame::PixelBuffer(buf) = &frame {
+                            if (buf.width(), buf.height()) != (capture_width, capture_height) {
+                                bail!("SWITCH");
+                            }
+                        }
+                    }
                     let screenshot_key = (vs.source, display_idx);
                     let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
                     if let Some(mut screenshot) = screenshot {
@@ -904,6 +929,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                     }
 
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    #[cfg(target_os = "macos")]
+                    if let Some(watch) = &mut monitor {
+                        watch.on_frame();
+                    }
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,

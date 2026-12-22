@@ -1038,8 +1038,20 @@ pub async fn update_get_sync_displays_on_login() -> ResultType<(Vec<DisplayInfo>
             return Ok((displays, primary_display_idx));
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let displays = display_service::try_get_displays();
+    #[cfg(target_os = "macos")]
+    let displays = {
+        let mut result = try_get_displays();
+        for _ in 0..15 {
+            if result.is_ok() {
+                break;
+            }
+            hbb_common::tokio::time::sleep(Duration::from_millis(200)).await;
+            result = try_get_displays();
+        }
+        result
+    };
     #[cfg(windows)]
     let displays = display_service::try_get_displays_add_amyuni_headless();
     let displays = displays?;
@@ -1093,7 +1105,17 @@ fn no_displays(displays: &Vec<Display>) -> bool {
 #[inline]
 #[cfg(not(windows))]
 pub fn try_get_displays() -> ResultType<Vec<Display>> {
-    Ok(Display::all()?)
+    let displays = Display::all()?;
+    #[cfg(target_os = "macos")]
+    if displays.is_empty() {
+        // Keep the previous layout while macOS switches to its headless desktop.
+        let primary = Display::primary()?;
+        if primary.is_online() && primary.width() > 0 && primary.height() > 0 {
+            return Ok(vec![primary]);
+        }
+        bail!("Waiting for macOS display reconfiguration");
+    }
+    Ok(displays)
 }
 
 #[inline]
