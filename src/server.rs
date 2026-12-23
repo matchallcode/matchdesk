@@ -80,17 +80,89 @@ mod service;
 mod video_qos;
 pub mod video_service;
 
+// The display index on the wire stays identical. Only the service, encoder,
+// acknowledgement accounting and adaptive rate controller are independent.
+lazy_static::lazy_static! {
+    static ref WIRED_VIDEO_IDS: Mutex<std::collections::HashSet<i32>> = Default::default();
+    static ref WIRED_QOS: Arc<Mutex<video_qos::VideoQoS>> = Default::default();
+}
+
+#[cfg(target_os = "macos")]
+fn mark_wired_video(id: i32) {
+    WIRED_VIDEO_IDS.lock().unwrap().insert(id);
+    log::info!("video path #{id}: dedicated direct listener");
+}
+
+#[cfg(target_os = "macos")]
+fn unmark_wired_video(id: i32) {
+    WIRED_VIDEO_IDS.lock().unwrap().remove(&id);
+}
+
+fn is_wired_video(id: i32) -> bool {
+    cfg!(target_os = "macos") && WIRED_VIDEO_IDS.lock().unwrap().contains(&id)
+}
+
+fn qos_for_wired(wired: bool) -> &'static Arc<Mutex<video_qos::VideoQoS>> {
+    if wired { &WIRED_QOS } else { &video_service::VIDEO_QOS }
+}
+
+fn qos_for_conn(id: i32) -> &'static Arc<Mutex<video_qos::VideoQoS>> {
+    qos_for_wired(is_wired_video(id))
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn independent_ethernet_video() {
+    let (lan, wan) = (-70211, -70212);
+    mark_wired_video(lan);
+    assert_ne!(video_service::get_service_name_for(VideoSource::Monitor, 0, lan),
+               video_service::get_service_name_for(VideoSource::Monitor, 0, wan));
+    assert!(!Arc::ptr_eq(qos_for_conn(lan), qos_for_conn(wan)));
+    for (id, rate, fps) in [(lan, 50, 60), (wan, 8, 30)] {
+        let mut q = qos_for_conn(id).lock().unwrap();
+        q.on_connection_open(id);
+        q.user_image_quality(id, rate << 20);
+        q.user_custom_fps(id, fps);
+    }
+    let before = qos_for_conn(lan).lock().unwrap().encoder_rate();
+    assert_eq!(before.1, Some(50_000));
+    {
+        let mut q = qos_for_conn(wan).lock().unwrap();
+        assert_eq!(q.encoder_rate().1, Some(8_000));
+        q.user_delay_response_elapsed(wan, 5000);
+        q.on_connection_close(wan);
+    }
+    let mut q = qos_for_conn(lan).lock().unwrap();
+    assert_eq!(q.encoder_rate(), before);
+    q.on_connection_close(lan);
+    drop(q);
+    unmark_wired_video(lan);
+    assert!(!is_wired_video(lan));
+}
+
 #[cfg(all(target_os = "windows", feature = "flutter"))]
 pub mod printer_service;
 
 pub type Childs = Arc<Mutex<Vec<std::process::Child>>>;
 type ConnMap = HashMap<i32, ConnInner>;
 
+// Classify by the actual listener, never by a peer-provided address.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum VideoPath {
+    #[default]
+    Negotiated,
+    DirectListener,
+    Relay,
+}
+
 #[derive(Clone, Default)]
 pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    #[cfg(target_os = "macos")]
+    pub video_path: VideoPath,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -421,6 +493,11 @@ async fn create_relay_connection_(
         ..Default::default()
     });
     stream.send(&msg_out).await?;
+    #[cfg(target_os = "macos")]
+    let meta = ConnectionMeta {
+        video_path: VideoPath::Relay,
+        ..meta
+    };
     create_tcp_connection(server, stream, peer_addr, secure, meta).await?;
     Ok(())
 }
@@ -445,13 +522,13 @@ impl Server {
         }
     }
 
-    pub fn try_add_monitor_service(&mut self, display_idx: usize) {
+    pub fn try_add_monitor_service(&mut self, display_idx: usize, id: i32) {
         let monitor_service_name =
-            video_service::get_service_name(VideoSource::Monitor, display_idx);
+            video_service::get_service_name_for(VideoSource::Monitor, display_idx, id);
         if !self.contains(&monitor_service_name) {
-            self.add_service(Box::new(video_service::new(
+            self.add_service(Box::new(video_service::new_for(
                 VideoSource::Monitor,
-                display_idx,
+                display_idx, id,
             )));
         }
     }
@@ -474,7 +551,7 @@ impl Server {
         display_idx: usize,
     ) {
         let monitor_service_name =
-            video_service::get_service_name(VideoSource::Monitor, display_idx);
+            video_service::get_service_name_for(VideoSource::Monitor, display_idx, conn.id());
         for s in self.services.values() {
             let name = s.name();
             if Self::is_video_service_name(&name) && name != monitor_service_name {
@@ -547,7 +624,7 @@ impl Server {
     ) {
         for (k, v) in self.services.iter() {
             if let Some((source, display)) = display {
-                if k != &video_service::get_service_name(source, display) {
+                if k.trim_end_matches("-wired") != video_service::get_service_name(source, display) {
                     continue;
                 }
             }
@@ -582,7 +659,7 @@ impl Server {
     ) {
         let displays = displays
             .iter()
-            .map(|d| video_service::get_service_name(source, *d))
+            .map(|d| video_service::get_service_name_for(source, *d, conn.id()))
             .collect::<Vec<_>>();
         let keys = self.services.keys().cloned().collect::<Vec<_>>();
         for name in keys.iter() {
@@ -602,13 +679,13 @@ impl Server {
 
     #[cfg(target_os = "macos")]
     fn update_enable_retina(&self) {
-        let mut video_service_count = 0;
+        let mut active_displays = std::collections::HashSet::new();
         for (name, service) in self.services.iter() {
             if Self::is_video_service_name(&name) && service.ok() {
-                video_service_count += 1;
+                active_displays.insert(name.trim_end_matches("-wired"));
             }
         }
-        *scrap::quartz::ENABLE_RETINA.lock().unwrap() = video_service_count < 2;
+        *scrap::quartz::ENABLE_RETINA.lock().unwrap() = active_displays.len() < 2;
     }
 }
 

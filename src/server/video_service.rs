@@ -126,18 +126,20 @@ impl DxgiRecoveryState {
     }
 }
 
+// Display indices stay unchanged on the wire. Each encoder has its own ACK queue.
+type FrameKey = (usize, bool);
 type FrameFetchedNotifierSender = UnboundedSender<(i32, Option<Instant>)>;
 type FrameFetchedNotifierReceiver = Arc<TokioMutex<UnboundedReceiver<(i32, Option<Instant>)>>>;
 
 lazy_static::lazy_static! {
-    static ref FRAME_FETCHED_NOTIFIERS: Mutex<HashMap<usize, (FrameFetchedNotifierSender, FrameFetchedNotifierReceiver)>> = Mutex::new(HashMap::default());
+    static ref FRAME_FETCHED_NOTIFIERS: Mutex<HashMap<FrameKey, (FrameFetchedNotifierSender, FrameFetchedNotifierReceiver)>> = Mutex::new(HashMap::default());
 
-    // display_idx -> set of conn id.
+    // (display_idx, wired) -> set of conn id.
     // Used to record which connections need to be notified when
     // 1. A new frame is received from a web client.
     //   Because web client does not send the display index in message `VideoReceived`.
     // 2. The client is closing.
-    static ref DISPLAY_CONN_IDS: Arc<Mutex<HashMap<usize, HashSet<i32>>>> = Default::default();
+    static ref DISPLAY_CONN_IDS: Arc<Mutex<HashMap<FrameKey, HashSet<i32>>>> = Default::default();
     pub static ref VIDEO_QOS: Arc<Mutex<VideoQoS>> = Default::default();
     pub static ref IS_UAC_RUNNING: Arc<Mutex<bool>> = Default::default();
     pub static ref IS_FOREGROUND_WINDOW_ELEVATED: Arc<Mutex<bool>> = Default::default();
@@ -152,14 +154,15 @@ struct Screenshot {
 
 #[inline]
 pub fn notify_video_frame_fetched(display_idx: usize, conn_id: i32, frame_tm: Option<Instant>) {
-    if let Some(notifier) = FRAME_FETCHED_NOTIFIERS.lock().unwrap().get(&display_idx) {
+    let key = (display_idx, super::is_wired_video(conn_id));
+    if let Some(notifier) = FRAME_FETCHED_NOTIFIERS.lock().unwrap().get(&key) {
         notifier.0.send((conn_id, frame_tm)).ok();
     }
 }
 
 #[inline]
 pub fn notify_video_frame_fetched_by_conn_id(conn_id: i32, frame_tm: Option<Instant>) {
-    let vec_display_idx: Vec<usize> = {
+    let vec_display_idx: Vec<FrameKey> = {
         let display_conn_ids = DISPLAY_CONN_IDS.lock().unwrap();
         display_conn_ids
             .iter()
@@ -181,15 +184,15 @@ pub fn notify_video_frame_fetched_by_conn_id(conn_id: i32, frame_tm: Option<Inst
 }
 
 struct VideoFrameController {
-    display_idx: usize,
+    key: FrameKey,
     cur: Instant,
     send_conn_ids: HashSet<i32>,
 }
 
 impl VideoFrameController {
-    fn new(display_idx: usize) -> Self {
+    fn new(key: FrameKey) -> Self {
         Self {
-            display_idx,
+            key,
             cur: Instant::now(),
             send_conn_ids: HashSet::new(),
         }
@@ -206,7 +209,7 @@ impl VideoFrameController {
             DISPLAY_CONN_IDS
                 .lock()
                 .unwrap()
-                .insert(self.display_idx, self.send_conn_ids.clone());
+                .insert(self.key, self.send_conn_ids.clone());
         }
     }
 
@@ -218,11 +221,7 @@ impl VideoFrameController {
 
         let timeout_dur = Duration::from_millis(timeout_millis as u64);
         let receiver = {
-            match FRAME_FETCHED_NOTIFIERS
-                .lock()
-                .unwrap()
-                .get(&self.display_idx)
-            {
+            match FRAME_FETCHED_NOTIFIERS.lock().unwrap().get(&self.key) {
                 Some(notifier) => notifier.1.clone(),
                 None => {
                     return;
@@ -282,6 +281,7 @@ impl VideoSource {
 #[derive(Clone)]
 pub struct VideoService {
     sp: GenericService,
+    wired: bool,
     idx: usize,
     source: VideoSource,
     #[cfg(windows)]
@@ -306,17 +306,46 @@ pub fn get_service_name(source: VideoSource, idx: usize) -> String {
     format!("{}{}", source.service_name_prefix(), idx)
 }
 
+fn service_name(source: VideoSource, idx: usize, wired: bool) -> String {
+    let mut name = get_service_name(source, idx);
+    if wired {
+        name.push_str("-wired");
+    }
+    name
+}
+
+pub fn get_service_name_for(source: VideoSource, idx: usize, id: i32) -> String {
+    service_name(
+        source,
+        idx,
+        source.is_monitor() && super::is_wired_video(id),
+    )
+}
+
 pub fn new(source: VideoSource, idx: usize) -> GenericService {
+    new_service(source, idx, false)
+}
+
+pub fn new_for(source: VideoSource, idx: usize, id: i32) -> GenericService {
+    new_service(
+        source,
+        idx,
+        source.is_monitor() && super::is_wired_video(id),
+    )
+}
+
+fn new_service(source: VideoSource, idx: usize, wired: bool) -> GenericService {
     let _ = FRAME_FETCHED_NOTIFIERS
         .lock()
         .unwrap()
-        .entry(idx)
+        .entry((idx, wired))
         .or_insert_with(|| {
             let (tx, rx) = unbounded_channel();
             (tx, Arc::new(TokioMutex::new(rx)))
         });
     let vs = VideoService {
-        sp: GenericService::new(get_service_name(source, idx), true),
+        sp: GenericService::new(service_name(source, idx, wired), true),
+        wired,
         idx,
         source,
         #[cfg(windows)]
@@ -607,7 +636,9 @@ fn get_capturer(
 fn run(vs: VideoService) -> ResultType<()> {
     #[cfg(target_os = "macos")]
     let mut monitor = vs.source.is_monitor().then(mac_recovery::Monitor::new);
-    let mut _raii = Raii::new(vs.idx, vs.sp.name());
+    let key = (vs.idx, vs.wired);
+    let qos = super::qos_for_wired(vs.wired);
+    let mut _raii = Raii::new(key, vs.sp.name());
     // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
     //
     // ensure_inited() is needed because clear() may be called.
@@ -661,7 +692,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         log::info!("disable dxgi with option, fall back to gdi");
         c.set_gdi();
     }
-    let mut video_qos = VIDEO_QOS.lock().unwrap();
+    let mut video_qos = qos.lock().unwrap();
     let mut spf = video_qos.spf();
     let mut rate = video_qos.encoder_rate();
     let record_incoming = config::option2bool(
@@ -718,12 +749,11 @@ fn run(vs: VideoService) -> ResultType<()> {
     if vs.source.is_monitor() {
         announce_privacy_mode_display(&sp, display_idx, &c)?;
     }
-    VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
-    VIDEO_QOS
-        .lock()
+    qos.lock().unwrap().store_bitrate(encoder.bitrate());
+    qos.lock()
         .unwrap()
         .set_support_changing_quality(&sp.name(), encoder.support_changing_quality());
-    VIDEO_QOS.lock().unwrap().set_encoder_status(
+    qos.lock().unwrap().set_encoder_status(
         &sp.name(),
         target_rate::backend(&encoder_cfg),
         fallback || requested_codec != codec_format,
@@ -734,7 +764,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         sp.set_option_bool(OPTION_REFRESH, false);
     }
 
-    let mut frame_controller = VideoFrameController::new(display_idx);
+    let mut frame_controller = VideoFrameController::new(key);
 
     let start = time::Instant::now();
     let mut last_check_displays = time::Instant::now();
@@ -787,6 +817,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
         check_qos(
+            qos,
             &mut encoder,
             &encoder_cfg,
             &mut rate,
@@ -855,7 +886,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
         #[cfg(target_os = "macos")]
-        let deadline = if vs.source.is_monitor() && spf <= Duration::from_millis(20) {
+        let deadline = if vs.source.is_monitor() && mac_pacing::compensate(vs.wired, spf) {
             clock.schedule(loop_start, spf)
         } else {
             now + spf
@@ -1093,7 +1124,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 break;
             }
         }
-        DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);
+        DISPLAY_CONN_IDS.lock().unwrap().remove(&key);
 
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
@@ -1107,6 +1138,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
             stats.record(
                 display_idx,
+                vs.wired,
                 spf,
                 capture_time,
                 processing,
@@ -1125,17 +1157,20 @@ fn run(vs: VideoService) -> ResultType<()> {
 }
 
 struct Raii {
-    display_idx: usize,
+    key: FrameKey,
     name: String,
     try_vram: bool,
 }
 
 impl Raii {
-    fn new(display_idx: usize, name: String) -> Self {
+    fn new(key: FrameKey, name: String) -> Self {
         log::info!("new video service: {}", name);
-        VIDEO_QOS.lock().unwrap().new_display(name.clone());
+        super::qos_for_wired(key.1)
+            .lock()
+            .unwrap()
+            .new_display(name.clone());
         Raii {
-            display_idx,
+            key,
             name,
             try_vram: true,
         }
@@ -1151,8 +1186,11 @@ impl Drop for Raii {
         }
         #[cfg(feature = "vram")]
         Encoder::update(scrap::codec::EncodingUpdate::Check);
-        VIDEO_QOS.lock().unwrap().remove_display(&self.name);
-        DISPLAY_CONN_IDS.lock().unwrap().remove(&self.display_idx);
+        super::qos_for_wired(self.key.1)
+            .lock()
+            .unwrap()
+            .remove_display(&self.name);
+        DISPLAY_CONN_IDS.lock().unwrap().remove(&self.key);
     }
 }
 
@@ -1585,6 +1623,7 @@ pub fn make_display_changed_msg(
 }
 
 fn check_qos(
+    qos: &Mutex<VideoQoS>,
     encoder: &mut Encoder,
     cfg: &EncoderCfg,
     rate: &mut (f32, Option<u32>),
@@ -1594,7 +1633,7 @@ fn check_qos(
     second_instant: &mut Instant,
     name: &str,
 ) -> ResultType<()> {
-    let mut video_qos = VIDEO_QOS.lock().unwrap();
+    let mut video_qos = qos.lock().unwrap();
     *spf = video_qos.spf();
     let next = video_qos.encoder_rate();
     if *rate != next {
@@ -1721,5 +1760,42 @@ mod tests {
         assert!(refresh_allowed(false, false, true));
         // Nothing fed yet: no warm-up to lose, and a refresh can restart a stalled capturer.
         assert!(refresh_allowed(true, false, false));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod split_ack_tests {
+    use super::*;
+
+    #[test]
+    fn stalled_relay_does_not_hold_wired_display() {
+        let display = usize::MAX - 1;
+        let (wired, remote) = (-80301, -80302);
+        super::super::mark_wired_video(wired);
+        for (path, id) in [(true, wired), (false, remote)] {
+            let (tx, rx) = unbounded_channel();
+            let key = (display, path);
+            FRAME_FETCHED_NOTIFIERS.lock().unwrap()
+                .insert(key, (tx, Arc::new(TokioMutex::new(rx))));
+            DISPLAY_CONN_IDS.lock().unwrap().insert(key, HashSet::from([id]));
+        }
+        notify_video_frame_fetched(display, wired, None);
+        let mut fast = VideoFrameController::new((display, true));
+        fast.set_send(Instant::now(), HashSet::from([wired]));
+        let mut fetched = HashSet::new();
+        fast.try_wait_next(&mut fetched, 50);
+        assert_eq!(fetched, fast.send_conn_ids);
+        notify_video_frame_fetched_by_conn_id(remote, None);
+        for path in [false, true] {
+            let key = (display, path);
+            let (_, rx) = FRAME_FETCHED_NOTIFIERS.lock().unwrap().remove(&key).unwrap();
+            let mut rx = rx.try_lock().unwrap();
+            if !path {
+                assert_eq!(rx.try_recv().unwrap().0, remote);
+            }
+            assert!(rx.is_empty());
+            DISPLAY_CONN_IDS.lock().unwrap().remove(&key);
+        }
+        super::super::unmark_wired_video(wired);
     }
 }

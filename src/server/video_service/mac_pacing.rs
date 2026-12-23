@@ -1,5 +1,11 @@
 use std::time::{Duration, Instant};
 
+// Preserve the original direct Ethernet path, including its low-FPS behavior.
+// Remote monitors also compensate for scheduling drift down to 15 FPS.
+pub(super) fn compensate(wired: bool, period: Duration) -> bool {
+    period <= Duration::from_millis(if wired { 20 } else { 67 })
+}
+
 // Keep small scheduling delays from accumulating on every Quartz poll.
 // Never repay a long stall with a burst of closely spaced captures.
 #[derive(Default)]
@@ -26,6 +32,24 @@ impl FrameClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_clock_ignores_small_drift_and_keeps_wired_policy() {
+        for fps in [15, 24, 27, 30, 45, 50, 60, 90, 120] {
+            let period = Duration::from_micros(1_000_000 / fps);
+            assert!(compensate(false, period));
+            assert_eq!(compensate(true, period), fps >= 50);
+            let mut clock = FrameClock::default();
+            let start = Instant::now();
+            let mut now = start;
+            for n in 1..=600 {
+                let due = clock.schedule(now, period);
+                assert_eq!(due, start + period * n);
+                now = due + Duration::from_micros(3500).min(period / 5);
+            }
+        }
+        assert!(!compensate(false, Duration::from_millis(100)));
+    }
 
     #[test]
     fn small_wake_delays_do_not_accumulate() {
@@ -83,6 +107,7 @@ impl SendStats {
     pub(super) fn record(
         &mut self,
         display: usize,
+        wired: bool,
         period: Duration,
         capture: Duration,
         processing: Duration,
@@ -100,9 +125,9 @@ impl SendStats {
         if elapsed >= Duration::from_secs(5) {
             let avg = |d: Duration| d.as_micros() / self.polls as u128;
             hbb_common::log::debug!(
-                "SendStats display={} window_ms={} target_us={} polls={} queued={} capture_us={} process_us={} wait_us={} late_us={}",
+                "SendStats display={} window_ms={} target_us={} polls={} queued={} capture_us={} process_us={} wait_us={} late_us={} path={}",
                 display, elapsed.as_millis(), period.as_micros(), self.polls, self.queued,
-                avg(self.capture), avg(self.processing), avg(self.wait), avg(self.late),
+                avg(self.capture), avg(self.processing), avg(self.wait), avg(self.late), if wired { "wired" } else { "remote" },
             );
             *self = Self::new();
         }

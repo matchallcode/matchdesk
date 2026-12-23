@@ -445,6 +445,8 @@ pub struct Connection<'a> {
     video_ack_required: bool,
     server_audit_conn: String,
     server_audit_file: String,
+    #[cfg(target_os = "macos")]
+    video_path: VideoPath,
     controlled_context: Option<ControlledContext>,
     lr: LoginRequest,
     // Authentication retries may update credentials, but not the requested session scope.
@@ -589,6 +591,8 @@ impl Connection<'_> {
     ) -> (Option<Duration>, Option<UnauthorizedID>) {
         let super::ConnectionMeta {
             control_permissions,
+            #[cfg(target_os = "macos")]
+            video_path,
             controlled_context,
             is_kcp,
         } = meta;
@@ -678,6 +682,8 @@ impl Connection<'_> {
             video_ack_required: false,
             server_audit_conn: "".to_owned(),
             server_audit_file: "".to_owned(),
+            #[cfg(target_os = "macos")]
+            video_path,
             controlled_context,
             lr: Default::default(),
             login_scope: None,
@@ -1293,7 +1299,7 @@ impl Connection<'_> {
                         let mut msg_out = Message::new();
                         let mut probe = TestDelay { last_delay: conn.network_delay, ..Default::default() };
                         if conn.is_authed_remote_conn() || conn.is_authed_view_camera_conn() {
-                            let qos = video_service::VIDEO_QOS.lock().unwrap();
+                            let qos = super::qos_for_conn(id).lock().unwrap();
                             probe.target_bitrate = qos.bitrate();
                             if conn.is_authed_remote_conn() {
                                 (probe.encoder_backend, probe.encoder_fallback) = qos.active_encoder_status();
@@ -1305,7 +1311,7 @@ impl Connection<'_> {
                     }
                     if conn.is_authed_remote_conn() || conn.view_camera {
                         if let Some(last_test_delay) = conn.last_test_delay {
-                            video_service::VIDEO_QOS.lock().unwrap().user_delay_response_elapsed(id, last_test_delay.elapsed().as_millis());
+                            super::qos_for_conn(id).lock().unwrap().user_delay_response_elapsed(id, last_test_delay.elapsed().as_millis());
                         }
                     }
                 }
@@ -2044,6 +2050,10 @@ impl Connection<'_> {
         } else {
             (0, AuthConnType::Remote)
         };
+        #[cfg(target_os = "macos")]
+        if auth_conn_type == AuthConnType::Remote && self.video_path == VideoPath::DirectListener {
+            crate::server::mark_wired_video(self.inner.id());
+        }
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
             self.inner.id(),
             auth_conn_type,
@@ -2433,7 +2443,7 @@ impl Connection<'_> {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 let _h = try_start_record_cursor_pos();
                 self.auto_disconnect_timer = Self::get_auto_disconenct_timer();
-                s.try_add_monitor_service(self.display_idx);
+                s.try_add_monitor_service(self.display_idx, self.inner.id());
                 s.add_monitor_connection(self.inner.clone(), &noperms, self.display_idx);
             }
         }
@@ -3303,7 +3313,7 @@ impl Connection<'_> {
                 if let Some(tm) = self.last_test_delay {
                     self.last_test_delay = None;
                     let new_delay = tm.elapsed().as_millis() as u32;
-                    video_service::VIDEO_QOS
+                    super::qos_for_conn(self.inner.id())
                         .lock()
                         .unwrap()
                         .user_network_delay(self.inner.id(), new_delay);
@@ -4204,11 +4214,11 @@ impl Connection<'_> {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
                         }
                     }
-                    Some(misc::Union::AutoAdjustFps(fps)) => video_service::VIDEO_QOS
+                    Some(misc::Union::AutoAdjustFps(fps)) => super::qos_for_conn(self.inner.id())
                         .lock()
                         .unwrap()
                         .user_auto_adjust_fps(self.inner.id(), fps),
-                    Some(misc::Union::ClientRecordStatus(status)) => video_service::VIDEO_QOS
+                    Some(misc::Union::ClientRecordStatus(status)) => super::qos_for_conn(self.inner.id())
                         .lock()
                         .unwrap()
                         .user_record(self.inner.id(), status),
@@ -4882,14 +4892,16 @@ impl Connection<'_> {
             return false;
         }
 
-        let new_service_name = video_service::get_service_name(self.video_source(), display_idx);
+        let new_service_name =
+            video_service::get_service_name_for(self.video_source(), display_idx, self.inner.id());
         let old_service_name =
-            video_service::get_service_name(self.video_source(), self.display_idx);
+            video_service::get_service_name_for(self.video_source(), self.display_idx, self.inner.id());
         let mut lock = server.write().unwrap();
         if !lock.contains(&new_service_name) {
-            lock.add_service(Box::new(video_service::new(
+            lock.add_service(Box::new(video_service::new_for(
                 self.video_source(),
                 display_idx,
+                self.inner.id(),
             )));
         }
         // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
@@ -4964,15 +4976,25 @@ impl Connection<'_> {
         if let Some(server) = self.server.upgrade() {
             let mut lock = server.write().unwrap();
             for display in valid_add.iter() {
-                let service_name = video_service::get_service_name(video_source, *display);
+                let service_name =
+                    video_service::get_service_name_for(video_source, *display, self.inner.id());
                 if !lock.contains(&service_name) {
-                    lock.add_service(Box::new(video_service::new(video_source, *display)));
+                    lock.add_service(Box::new(video_service::new_for(
+                        video_source,
+                        *display,
+                        self.inner.id(),
+                    )));
                 }
             }
             for display in valid_set.iter() {
-                let service_name = video_service::get_service_name(video_source, *display);
+                let service_name =
+                    video_service::get_service_name_for(video_source, *display, self.inner.id());
                 if !lock.contains(&service_name) {
-                    lock.add_service(Box::new(video_service::new(video_source, *display)));
+                    lock.add_service(Box::new(video_service::new_for(
+                        video_source,
+                        *display,
+                        self.inner.id(),
+                    )));
                 }
             }
             if !add.is_empty() {
@@ -5224,15 +5246,21 @@ impl Connection<'_> {
             } else {
                 image_quality = q.value();
             }
+            #[cfg(target_os = "macos")]
+            let image_quality = if self.video_path == VideoPath::Relay && !self.view_camera {
+                relay_quality(image_quality)
+            } else {
+                image_quality
+            };
             if image_quality > 0 {
-                video_service::VIDEO_QOS
+                super::qos_for_conn(self.inner.id())
                     .lock()
                     .unwrap()
                     .user_image_quality(self.inner.id(), image_quality);
             }
         }
         if o.custom_fps > 0 {
-            video_service::VIDEO_QOS
+            super::qos_for_conn(self.inner.id())
                 .lock()
                 .unwrap()
                 .user_custom_fps(self.inner.id(), o.custom_fps as _);
@@ -7319,7 +7347,7 @@ mod raii {
                 shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
             });
             if conn_type == AuthConnType::Remote || conn_type == AuthConnType::ViewCamera {
-                video_service::VIDEO_QOS
+                crate::server::qos_for_conn(conn_id)
                     .lock()
                     .unwrap()
                     .on_connection_open(conn_id);
@@ -7441,10 +7469,14 @@ mod raii {
         fn drop(&mut self) {
             if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                 scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.0));
-                video_service::VIDEO_QOS
+                crate::server::qos_for_conn(self.0)
                     .lock()
                     .unwrap()
                     .on_connection_close(self.0);
+                #[cfg(target_os = "macos")]
+                if self.1 == AuthConnType::Remote {
+                    crate::server::unmark_wired_video(self.0);
+                }
             }
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -8382,5 +8414,33 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+}
+
+// Give common relay presets room to back off below 1 Mbps under congestion.
+// Preserve explicit Mbps choices and other custom quality settings.
+#[cfg(target_os = "macos")]
+fn relay_quality(value: i32) -> i32 {
+    if value == ImageQuality::Low.value() {
+        1 << 20
+    } else if value == ImageQuality::Balanced.value() || value == (50 << 8) {
+        2 << 20
+    } else {
+        value
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod relay_quality_tests {
+    use super::*;
+
+    #[test]
+    fn preset_targets_and_explicit_rates() {
+        assert_eq!(relay_quality(ImageQuality::Low.value()), 1 << 20);
+        assert_eq!(relay_quality(ImageQuality::Balanced.value()), 2 << 20);
+        assert_eq!(relay_quality(12800), 2 << 20);
+        for value in [-1, 0, 25 << 8, 50 << 20, ImageQuality::Best.value()] {
+            assert_eq!(relay_quality(value), value);
+        }
     }
 }

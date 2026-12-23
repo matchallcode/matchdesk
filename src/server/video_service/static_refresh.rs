@@ -404,7 +404,7 @@ mod tests {
                 Instant::now(),
                 0,
                 &mut encoder,
-                &mut VideoFrameController::new(0),
+                &mut VideoFrameController::new((0, false)),
             )
             .unwrap();
     }
@@ -589,7 +589,7 @@ mod tests {
                     Instant::now(),
                     0,
                     &mut encoder,
-                    &mut VideoFrameController::new(0),
+                    &mut VideoFrameController::new((0, false)),
                 )
                 .unwrap();
         }
@@ -638,7 +638,7 @@ mod tests {
                         Instant::now(),
                         0,
                         &mut encoder,
-                        &mut VideoFrameController::new(0),
+                        &mut VideoFrameController::new((0, false)),
                     )
                     .unwrap();
             }
