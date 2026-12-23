@@ -2349,6 +2349,12 @@ impl Connection<'_> {
         let mut msg_out = Message::new();
         msg_out.set_login_response(res);
         self.send(msg_out).await;
+        #[cfg(target_os = "macos")]
+        if auth_conn_type == AuthConnType::Remote && self.video_path == VideoPath::Relay {
+            // Balanced clients omit the quality field on login. Only fill it
+            // here, never on a later FPS-only or clipboard-only update.
+            relay_login_defaults(self.options_in_login.get_or_insert_with(OptionMessage::new));
+        }
         self.update_scoped_login_options().await;
         if let Some((dir, show_hidden)) = self.file_transfer.clone() {
             self.keyboard = false;
@@ -8417,6 +8423,15 @@ mod test {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn relay_login_defaults(option: &mut OptionMessage) {
+    if option.image_quality.enum_value() == Ok(ImageQuality::NotSet)
+        && option.custom_image_quality == 0
+    {
+        option.image_quality = ImageQuality::Balanced.into();
+    }
+}
+
 // Give common relay presets room to back off below 1 Mbps under congestion.
 // Preserve explicit Mbps choices and other custom quality settings.
 #[cfg(target_os = "macos")]
@@ -8433,6 +8448,23 @@ fn relay_quality(value: i32) -> i32 {
 #[cfg(all(test, target_os = "macos"))]
 mod relay_quality_tests {
     use super::*;
+
+    #[test]
+    fn implicit_balanced_only_applies_to_unset_quality() {
+        let mut option = OptionMessage::new();
+        option.custom_fps = 60;
+        relay_login_defaults(&mut option);
+        assert_eq!(option.image_quality.enum_value(), Ok(ImageQuality::Balanced));
+        assert_eq!(option.custom_fps, 60);
+        option.image_quality = ImageQuality::Low.into();
+        relay_login_defaults(&mut option);
+        assert_eq!(option.image_quality.enum_value(), Ok(ImageQuality::Low));
+        option.image_quality = ImageQuality::NotSet.into();
+        option.custom_image_quality = 8 << 20;
+        relay_login_defaults(&mut option);
+        assert_eq!(option.image_quality.enum_value(), Ok(ImageQuality::NotSet));
+        assert_eq!(option.custom_image_quality, 8 << 20);
+    }
 
     #[test]
     fn preset_targets_and_explicit_rates() {
