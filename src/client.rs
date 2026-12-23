@@ -95,6 +95,8 @@ pub use super::lang::*;
 
 mod login_method;
 mod target_bitrate;
+#[cfg(any(test, target_os = "android", target_os = "ios"))]
+mod mobile_fps;
 
 #[cfg(not(target_os = "linux"))]
 mod audio_playback;
@@ -3457,6 +3459,11 @@ impl LoginConfigHandler {
                 *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
             }
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.conn_type == ConnType::DEFAULT_CONN {
+            msg.custom_fps = self.mobile_target_fps();
+            *self.custom_fps.lock().unwrap() = Some(msg.custom_fps as usize);
+        }
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();
@@ -3629,6 +3636,12 @@ impl LoginConfigHandler {
             res = Some(msg_out);
         }
         let mut config = self.load_config();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.conn_type == ConnType::DEFAULT_CONN {
+            // Carry forward the legacy custom limit before changing quality.
+            let fps = mobile_fps::target(&config.options, config.image_quality == "custom", true);
+            config.options.insert(mobile_fps::KEY.into(), fps.to_string());
+        }
         config.image_quality = value;
         self.save_config(config);
         res
@@ -3659,13 +3672,30 @@ impl LoginConfigHandler {
             config
                 .options
                 .insert("custom-fps".to_owned(), fps.to_string());
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            if self.conn_type == ConnType::DEFAULT_CONN {
+                config.options.insert(mobile_fps::KEY.into(), fps.to_string());
+            }
             self.save_config(config);
         }
         *self.custom_fps.lock().unwrap() = Some(fps as _);
         msg_out
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn mobile_target_fps(&self) -> i32 {
+        mobile_fps::target(
+            &self.config.options,
+            self.image_quality == "custom",
+            !crate::using_public_server() || self.direct == Some(true),
+        )
+    }
+
     pub fn get_option(&self, k: &str) -> String {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if k == "custom-fps" && self.conn_type == ConnType::DEFAULT_CONN {
+            return self.mobile_target_fps().to_string();
+        }
         if let Some(v) = self.config.options.get(k) {
             v.clone()
         } else {

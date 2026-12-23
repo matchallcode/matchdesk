@@ -497,6 +497,10 @@ impl<T: InvokeUiSession> Session<T> {
         if let Some(msg) = msg {
             self.send(Data::Message(msg));
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.lc.read().unwrap().conn_type == ConnType::DEFAULT_CONN {
+            return;
+        }
         if value != "custom" {
             let custom_fps = *self.lc.read().unwrap().custom_fps.lock().unwrap();
             if custom_fps.unwrap_or(30) != 30 {

@@ -29,6 +29,7 @@ import '../ios_soft_keyboard_edit.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/dialog.dart';
 import '../widgets/ipad_remote_keyboard.dart';
+import '../widgets/remote_fps_picker.dart';
 
 final initText = '1' * 1024;
 
@@ -1474,6 +1475,18 @@ void showOptions(
     ]);
   }
 
+  final fpsSession = gFFI.sessionId;
+  final showFps = isMobile &&
+      versionCmp(pi.version, '1.2.0') >= 0 &&
+      (!await bind.mainIsUsingPublicServer() ||
+          (Get.isRegistered<ConnectionType>(tag: ConnectionTypeState.tag(id)) &&
+              ConnectionTypeState.find(id).direct.value == ConnectionType.strDirect));
+  final initialFps = showFps
+      ? int.tryParse(await bind.sessionGetOption(
+                  sessionId: fpsSession, arg: 'custom-fps') ??
+              '') ??
+          60
+      : 60;
   List<TToggleMenu> privacyModeList = [];
   if ((gFFI.ffiModel.pi.features.privacyMode && gFFI.ffiModel.keyboard) ||
       privacyModeState.isNotEmpty) {
@@ -1504,6 +1517,16 @@ void showOptions(
           ? MobileCustomScaleControls(ffi: gFFI)
           : const SizedBox.shrink()),
       const Divider(color: MyTheme.border),
+      if (showFps) ...[
+        RemoteFpsPicker(
+          label: translate('FPS'),
+          initial: initialFps,
+          onChanged: (fps) async {
+            await bind.sessionSetCustomFps(sessionId: fpsSession, fps: fps);
+          },
+        ),
+        const Divider(color: MyTheme.border),
+      ],
       for (var e in imageQualityRadios)
         Obx(() => getRadio<String>(
             e.child,
