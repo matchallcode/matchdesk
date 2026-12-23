@@ -36,6 +36,15 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
     }
 }
 
+#[cfg(any(feature = "flutter", test))]
+mod first_run;
+
+fn load_startup_settings() {
+    crate::load_custom_client();
+    #[cfg(feature = "flutter")]
+    first_run::initialize();
+}
+
 /// shared by flutter and sciter main function
 ///
 /// [Note]
@@ -51,13 +60,13 @@ pub fn core_main() -> Option<CoreMainAction> {
     {
         crate::common::init_sodium();
         crate::platform::linux::dispatch_wayland_display_probe();
-        crate::load_custom_client();
+        load_startup_settings();
     }
     if !crate::common::global_init() {
         return None;
     }
     #[cfg(not(all(target_os = "linux", feature = "drm")))]
-    crate::load_custom_client();
+    load_startup_settings();
     #[cfg(windows)]
     if !crate::platform::windows::bootstrap() {
         // return None to terminate the process
