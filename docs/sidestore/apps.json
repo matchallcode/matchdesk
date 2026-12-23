@@ -1,0 +1,117 @@
+{
+  "name": "MatchDesk",
+  "identifier": "com.maximora.matchdesk.source",
+  "subtitle": "MatchDesk iOS & iPadOS releases for SideStore and AltStore",
+  "description": "Official MatchDesk SideStore and AltStore source. Combines RustDesk remote desktop, embedded Moonlight low-latency game streaming, and embedded Tailnet in a single standalone iOS/iPadOS app with zero app extensions.",
+  "iconURL": "https://raw.githubusercontent.com/matchallcode/matchdesk/prototype/matchdesk-brand/flutter/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png",
+  "website": "https://github.com/matchallcode/matchdesk",
+  "sourceURL": "https://raw.githubusercontent.com/matchallcode/matchdesk/prototype/matchdesk-brand/docs/sidestore/apps.json",
+  "tintColor": "#2355D8",
+  "featuredApps": [
+    "com.maximora.rustdeskmoonlight.ipad"
+  ],
+  "apps": [
+    {
+      "name": "MatchDesk",
+      "bundleIdentifier": "com.maximora.rustdeskmoonlight.ipad",
+      "developerName": "MatchAll",
+      "subtitle": "Remote desktop & embedded Moonlight game streaming",
+      "localizedDescription": "MatchDesk unifies RustDesk remote desktop control and embedded Moonlight game streaming (with optional in-app Tailnet) in a single iPhone and iPad app. It ships with zero app extensions (1 App ID slot in SideStore), preserving settings, Tailnet login, and Sunshine pairing across refreshes and updates.",
+      "iconURL": "https://raw.githubusercontent.com/matchallcode/matchdesk/prototype/matchdesk-brand/flutter/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png",
+      "tintColor": "#2355D8",
+      "category": "utilities",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "Connect compatible Bluetooth input devices during game streaming.",
+          "NSCameraUsageDescription": "This app needs camera access to scan QR codes",
+          "NSLocalNetworkUsageDescription": "Connect to your selected computer for game streaming.",
+          "NSPhotoLibraryUsageDescription": "This app needs photo library access to get QR codes from image"
+        }
+      },
+      "versions": [
+        {
+          "version": "1.5.6",
+          "buildVersion": "1064",
+          "date": "2026-12-22T07:51:43Z",
+          "localizedDescription": "MatchDesk 1.5.6 预览版 4 · Build 79\n\n本版修复 macOS 显示器切换后远程画面卡住的问题，并增加采集流和视频服务自动恢复机制。\n\n本版变化\n\n- macOS 切换显示器、关闭显示器或切换输入源时，旧的 Quartz 采集流改为异步释放。显示器快速断开再接入，即使分辨率相同也会重建采集流。\n- 采集流停止、持续空白、首个视频包超时或单屏远程操作后画面长期无更新时，尝试重建采集和编码。正常静止桌面可以保持空闲。\n- 在 macOS 安装服务模式下，如果视频线程超过 30 秒没有心跳，或连续积压多个无法释放的流，受管服务会异常退出，由系统 launchd 重新启动。重启会断开现有会话，可能需要重新连接。关闭物理显示器后，远程桌面仍需 macOS 提供可采集的显示设备。\n- 合入 RustDesk 虚拟屏操作权限校验、Windows 和 macOS 图片剪贴板修复、Linux 远程窗口失焦释放按键。\n\n使用说明\n\n- 排查帧率时，在启动控制端前为该进程设置 MATCHDESK_VIDEO_STATS=1，然后查看客户端日志的 VideoStats。关闭诊断版进程并清除该变量即可停止记录。\n- 普通远控和 Sunshine 各自管理画质与编码。画质、帧率与色彩支持取决于主机、显示器、客户端及网络的实际协商。\n- 使用 Windows 主机时请先确认当前服务没有远控或串流会话，再升级主机。升级客户端不会自动替换虚拟显示器驱动。\n- 首次切换虚拟屏请保留可用的恢复入口。Ctrl+Alt+F11 可在控制器运行时恢复原显示布局。不要同时启用其他息屏控制器或隐私模式 2。\n\n安装前请注意\n\nWindows 安装器和 IPA 未签名。Android 预览 APK 使用临时调试证书，可能无法直接覆盖旧版，请先备份配置。Linux 软件包名称仍为 rustdesk，升级时请留意同名软件包冲突。",
+          "downloadURL": "https://github.com/matchallcode/matchdesk/releases/download/v1.5.6-preview.4/MatchDesk-iOS-iPadOS-unsigned.ipa",
+          "size": 39150827,
+          "minOSVersion": "15.0",
+          "sha256": "b604944f279b2a717effa5a3d75f61259e6fd5fd7932e166391c90da50c814c3"
+        },
+        {
+          "version": "1.5.6",
+          "buildVersion": "1063",
+          "date": "2026-12-21T10:59:05Z",
+          "localizedDescription": "MatchDesk 1.5.6 预览版 3 · Build 78\n\n本版重点修复 macOS 被控端 Command（Meta）等修饰键粘滞问题，合入 macOS 画面恒定节拍与突发解码确认优化，并合入或移植 RustDesk 上游 macOS 点击/输入法、安全加固与多平台输入/剪贴板修复。所有安装包来自同一提交。\n\n本版变化\n\n- 修复 macOS 被控端 Command（Meta）等修饰键粘滞：\n- 同时查询 CombinedSessionState 与 HIDSystemState 按键状态及 CGEventSourceFlagsState 修饰位，修正 Map/Translate 模式下无法检测 VirtualInput（Session tap）或系统粘滞修饰位的问题。\n- 通过显式 CGEventType::FlagsChanged 事件清除被释放修饰键（含左右键独立位与共享位）并完整保留其余按住的修饰键，不影响正常的 Cmd+Click、Shift+Click、Option+Drag 与 Cmd+C/V。\n- 修正鼠标按下前 Enigo 修饰位同步顺序与锁屏后残留修饰位，并在鼠标点击后、断开连接、键盘权限撤销和超时释放时可靠清理残留修饰状态。\n- macOS 采集节拍与高帧率优化：\n- Quartz/ScreenCaptureKit 采帧在比对复制前释放帧锁，减少采集回调等待；使用单调截止时钟 FrameClock 稳定高刷新率采帧节奏，并在高帧率直连场景下确认短暂的三帧解码突发。\n- Flutter 3.44 桌面输入框焦点修正（macOS Apple Silicon / Windows ARM64）：\n- 移植 RustDesk 上游 #17146 与 #17419，弹窗输入框及远程 ID 自动补全刷新时保持光标位置，不再全选覆盖已输入内容。\n\n上游修复选摘\n\n- macOS 注入鼠标点击补充连续 MOUSE_EVENT_NUMBER 与点击计数并去除鼠标事件 EVENT_SOURCE_USER_DATA 标记（#17711），改善第三方应用点击响应与输入法组合。\n- 安全加固（移植自 #17407 及 API 握手校验）：限制滚轮/触控板增量防止输入锁阻塞、校验截图显示器索引、未通话时忽略对端音频帧、仅在远控会话应用剪贴板与文件剪贴板、Windows 快捷方式临时脚本使用随机独占文件名、仅允许 http/https OIDC 回调 URL 并节流轮询错误日志。\n- Windows OLE 剪贴板等待内容稳定后再读取（#17735），避免 WinForms / PowerShell 复制触发重复同步或报错。\n- iOS 外接键盘小键盘数字在远控桌面保持数字输入（#17713）；移动端双击拖拽取消时正确释放左键（#17641）；Linux 双 Win 键与 Web AltGr 失焦释放补全（#17465、#17728、#17733）。\n\n使用说明\n\n- 排查帧率时，在启动控制端前为该进程设置 MATCHDESK_VIDEO_STATS=1，然后查看客户端日志的 VideoStats。关闭诊断版进程并清除该变量即可停止记录。\n- 普通远控和 Sunshine 各自管理画质与编码。画质、帧率与色彩支持取决于主机、显示器、客户端及网络的实际协商。\n- 使用 Windows 主机时请先确认当前服务没有远控或串流会话，再升级主机。升级客户端不会自动替换虚拟显示器驱动。\n- 首次切换虚拟屏请保留可用的恢复入口。Ctrl+Alt+F11 可在控制器运行时恢复原显示布局。不要同时启用其他息屏控制器或隐私模式 2。\n\n安装前请注意\n\nWindows 安装器和 IPA 未签名。Android 预览 APK 使用临时调试证书，可能无法直接覆盖旧版，请先备份配置。Linux 软件包名称仍为 rustdesk，升级时请留意同名软件包冲突。",
+          "downloadURL": "https://github.com/matchallcode/matchdesk/releases/download/v1.5.6-preview.3/MatchDesk-iOS-iPadOS-unsigned.ipa",
+          "size": 39150463,
+          "minOSVersion": "15.0",
+          "sha256": "def75307376cb4ac968c1e391cf0498a0c23a0fca5b2468bf6b01f0033237d2d"
+        },
+        {
+          "version": "1.5.6",
+          "buildVersion": "1062",
+          "date": "2026-12-19T19:46:39Z",
+          "localizedDescription": "MatchDesk 1.5.6 预览版 2 · Build 77\n\n本版修正 IP 直连状态和帧率调节，整合 Windows Host 0.5.6，并合入或适配 49 项 RustDesk 上游改动。所有安装包来自同一提交。\n\n本版变化\n\n- IP 直连设备不再因 ID 服务器查不到地址而被标记为离线。桌面主页根据本机发起的远控传输连接显示「已连接」。尚无对应连接时显示「IP 直连」。「已连接」只表示传输通道已建立，登录和首帧仍可能在等待中。\n- 普通远控分别统计解码和向渲染器提交画面的耗时。直连且目标至少 60 FPS 时，对短暂的两帧积压增加确认，持续积压和严重过载仍会降帧。修复了积压期间错误提高帧率上限，以及定时器轻微抖动导致跳过整轮检查的问题。实际 4K60 表现尚待实机验证。\n- Windows x64 包含 Host 0.5.6。用户明确启用显示快捷键后，可在下次登录时恢复快捷键。临时试用不会注册登录任务。\n- macOS 前台进程移交后台服务时，如局域网发现端口仍被占用，会短暂重试。设置时优先提示安装后台服务。\n- 合入 RustDesk 上游的局域网发现资源限制、右 Alt 释放修复和 macOS 权限变更后重启服务。\n\n上游修复选摘\n\n- Windows 文件传输在接收端有余量时继续读取，减少定时器造成的停顿。修复旧版 Windows 对端粘贴文件不完整、摄像头窗口影响键盘和键盘权限撤销后按键未释放的问题。\n- macOS 修复部分网络接口导致的启动异常、结束采集后未及时释放音频、窗口在主屏上方恢复时位置错误，以及 Caps Lock 随非字母按键丢失的问题。\n- Android 改进本地网络接口枚举和后台输入权限同步。Linux 限制 root 终端的适用会话，在桌面用户切换后撤销旧的虚拟输入连接，并更新 DRM 采集库。\n- 开启「会话结束后锁定」后，向对端发送失败也会检查锁屏条件。加强 Unix 本地通信身份校验，修复 Telegram 两步验证错误日志可能暴露令牌的问题。\n\n使用说明\n\n- 排查帧率时，在启动控制端前为该进程设置 MATCHDESK_VIDEO_STATS=1，然后查看客户端日志的 VideoStats。每个活跃屏幕每轮记录成功帧数、解码处理和同步渲染提交的平均与峰值耗时（微秒）、排队帧数和调整前的帧率上限。提交耗时不含 GPU 最终呈现。关闭诊断版进程并清除该变量即可停止记录。\n\n- 普通远控和 Sunshine 各自管理画质与编码。画质、帧率与色彩支持取决于主机、显示器、客户端及网络的实际协商。\n- 使用 Windows 主机时请先确认当前服务没有远控或串流会话，再升级主机。升级客户端不会自动替换虚拟显示器驱动。\n- 首次切换虚拟屏请保留可用的恢复入口。Ctrl+Alt+F11 可在控制器运行时恢复原显示布局。不要同时启用其他息屏控制器或隐私模式 2。\n\n安装前请注意\n\nWindows 安装器和 IPA 未签名。Android 预览 APK 使用临时调试证书，可能无法直接覆盖旧版，请先备份配置。Linux 软件包名称仍为 rustdesk，升级时请留意同名软件包冲突。本版未完成 4K60 端到端帧率、HDR 色彩、实体屏隔离及真实断电恢复的实机验收。使用虚拟屏前请保留实体恢复途径。",
+          "downloadURL": "https://github.com/matchallcode/matchdesk/releases/download/v1.5.6-preview.2/MatchDesk-iOS-iPadOS-unsigned.ipa",
+          "size": 39143764,
+          "minOSVersion": "15.0",
+          "sha256": "ae914f31872c4037e8d3aa631fc181927aacb9e0bbec42469eeb21f0592913eb"
+        },
+        {
+          "version": "1.5.6",
+          "buildVersion": "1058",
+          "date": "2026-12-15T15:33:07Z",
+          "localizedDescription": "MatchDesk 1.5.6 预览版 1 · Build 76\n\n本版改进普通远控的输入和画质设置，并同步 RustDesk 上游的高精度滚轮、macOS 会话、Linux 输入及交换控制端修复。所有安装包来自同一提交。\n\n本版变化\n\n- iPad 妙控键盘双指滑动只滚动远程内容。触屏仍可平移和缩放，在会话的「显示设置」里调整触控板速度、自然滚动和捏合缩放。\n- 普通远控打开「画质 → 自定义」，可选 6 种预设或输入每路 1–120 Mbps 目标，最高可请求 120 FPS。仅在主机公布支持的模式时提供分辨率切换。旧版主机按百分比处理，公共中继沿用原有限制。支持的 VP9 和 AV1 会话可选 4:4:4。\n- Windows 主机在常规设置的「普通远控编码器」里可选 Intel Quick Sync 优先、NVIDIA NVENC 优先、禁用独显编码或仅软件编码。默认自动。优先模式允许回退，禁用独显时仅允许系统确认的核显直采，否则使用软件编码。普通远控 AV1 仍使用软件编码。\n- 「显示质量监测」可查看实际视频接收速率、目标码率、解码耗时、队列、连接和主机报告的编码后端。多屏接收速率为会话合计。网络拥塞时会动态降档。\n- 优先尝试已有的局域网和系统可见的 Tailnet 地址候选。相同设备身份验证通过时，给并行直连最多 350 毫秒的额外时间，保留强制中继。不会直接复用 Sunshine 内嵌的独立 Tailnet。\n- Windows Host 0.5.5 增加 2420×1668 和 2560×1920 两种 iPad 比例的 SDR 试用模式。只有控制器和驱动都支持时才可选，旧版手动驱动配置保留。30 秒内未确认会尝试恢复原布局。\n- 合入上游高精度滚轮、整页滚动方向、Android 滚轮、macOS 登录用户识别、Linux 虚拟鼠标和交换控制端设置修复。\n\n使用说明\n\n- 普通远控和 Sunshine 各自管理画质与编码。画质、帧率与色彩支持取决于主机、显示器、客户端及网络的实际协商。\n- 使用 Windows 主机时请先确认当前服务没有远控或串流会话，再升级主机。升级客户端不会自动替换虚拟显示器驱动。\n- 首次切换虚拟屏请保留可用的恢复入口。Ctrl+Alt+F11 可在控制器运行时恢复原显示布局。不要同时启用其他息屏控制器或隐私模式 2。\n\n安装前请注意\n\nWindows 安装器和 IPA 未签名。Android 预览 APK 使用临时调试证书，可能无法直接覆盖旧版，请先备份配置。Linux 软件包名称仍为 rustdesk，升级时请留意同名软件包冲突。4K60 端到端帧率、HDR 色彩、实体屏隔离及真实断电恢复需要在自己的设备上验收。使用虚拟屏前请保留实体恢复途径。",
+          "downloadURL": "https://github.com/matchallcode/matchdesk/releases/download/v1.5.6-preview.1/MatchDesk-iOS-iPadOS-unsigned.ipa",
+          "size": 39136864,
+          "minOSVersion": "15.0",
+          "sha256": "01a0e1b040b7136bde869f9c3a10d229bf6075931588109be67f83cf2431ecbb"
+        },
+        {
+          "version": "1.5.5",
+          "buildVersion": "1057",
+          "date": "2026-12-14T18:34:34Z",
+          "localizedDescription": "MatchDesk 1.5.5 预览版 3 · Build 75\n\n本版加入 4K60 和 2560×1600 120 fps 串流预设。Windows x64 主机可以按需安装 MTT 虚拟屏、选择 Intel Quick Sync，并在切换时联动 Wallpaper Engine。所有文件来自 PR #59 的合并提交。\n\n如何使用\n\n1. Windows x64 在「本机串流」中先将主机组件升级到 0.5.4，再展开「虚拟显示器与编码」。安装包附带 MTT 26.12.3 和设备安装工具，默认不会启用驱动，也不会强制替换已有虚拟屏。\n2. 结束正在运行的串流，恢复实体屏。按需安装虚拟屏或启用 Intel Quick Sync。修改编码设置会重启 Sunshine，已有的手动配置会保留。普通远控沿用自己的硬件编码设置。\n3. 选择虚拟屏模式，按需开启 HDR、Wallpaper Engine 联动。首次请从另一个可用的控制入口操作「试用 30 秒」。确认画面、输入和现场显示状态后再保留。没有确认时，监护进程会尝试恢复实体屏。\n4. 控制器运行时，Ctrl+Alt+F10 直接切至 4K60 SDR，Ctrl+Alt+F11 恢复原显示布局。不要同时运行其他息屏控制器或 RustDesk 隐私模式 2。卸载主机前请先恢复实体屏、停止快捷键并移除受管虚拟屏。\n5. 在设备卡选择相应的串流预设。两档均默认 HEVC、80 Mbps、SDR。可按设备能力选用 AV1、HDR，Windows 内置 Moonlight Qt 还支持请求 YUV 4:4:4 和更高码率。iOS 当前使用 4:2:0。画质、帧率与 10-bit 能力取决于主机、显示器、客户端及网络的实际协商。\n\n安装前请注意\n\nWindows 安装器和 IPA 未签名。Android 预览 APK 使用临时调试证书，可能无法直接覆盖旧版，请先备份配置。Linux 软件包名称仍为 rustdesk，升级时请留意同名软件包冲突。4K60 端到端帧率、HDR 色彩、实体屏隔离及真实断电恢复需要在自己的设备上验收。使用虚拟屏前请保留实体恢复途径。",
+          "downloadURL": "https://github.com/matchallcode/matchdesk/releases/download/v1.5.5-preview.3/MatchDesk-iOS-iPadOS-unsigned.ipa",
+          "size": 39085991,
+          "minOSVersion": "15.0",
+          "sha256": "8dc0ce5bb884a7131c722ccc7538beb60689decafe8508d1cb624169f22bba25"
+        },
+        {
+          "version": "1.5.5",
+          "buildVersion": "1055",
+          "date": "2026-12-14T17:24:17Z",
+          "localizedDescription": "MatchDesk 1.5.5 预览版 2 · Build 74\n\n这次更新修复 Windows 切换到隐私虚拟屏后可能出现的鼠标偏移，并允许 iPad 按当前窗口或安全区域请求串流分辨率。所有平台均来自 PR #58 的合并提交 06b92c928。\n\n更新内容\n\n- Windows 隐私模式 2 在采集启动时通知控制端当前显示器。WebRTC 在遇到特定 UDP 错误后继续接收数据，减少不必要的中继回退。\n- Windows x64 和 ARM64 现在从固定源码 c8b3e8911编译 Moonlight Qt，纳入启动、连接超时、高 DPI、垂直同步和缩放改进。对应源码、许可证和构建信息随播放器提供。\n- Host 0.5.3 更新至 Sunshine v2026.1214.917 预发布版，控制连接遵循超时设置，改善短时网络中断时的容错。上游文件轮换时，构建会尝试已校验的归档。\n- iPhone 和 iPad 可为每台电脑保存“匹配显示器分辨率”或“匹配安全区域分辨率”。移动窗口后会调整渲染时钟，重新启动串流时按当前窗口计算分辨率。改用新的证书链 API，保留已配对主机证书匹配检查。\n- Linux 修复 X11 剪贴板在一次粘贴失败后停止工作的问题，改善 glibc 系统上关闭会话后的内存回收。DEB 和 RPM 包含 libdrmtap 0.6.4，支持 KWin HDR 色彩修复。DRM 采集默认关闭，启用后可捕获登录界面，切换设置会断开当前会话。\n- 更新相关构建的 OpenSSL 及 Zstd 依赖。\n\n安装前请注意\n\nWindows 安装器和 IPA 未签名。Android 预览 APK 使用临时调试证书，可能无法直接覆盖旧版，请先备份配置。Linux 安装包内部名称沿用 rustdesk，请留意同名软件包冲突。外屏热切换、物理显示器隔离、弱网串流表现与 HDR 色彩均需真机验证。处理敏感信息前，请现场确认物理屏幕的显示状态。",
+          "downloadURL": "https://github.com/matchallcode/matchdesk/releases/download/v1.5.5-preview.2/MatchDesk-iOS-iPadOS-unsigned.ipa",
+          "size": 39080352,
+          "minOSVersion": "15.0",
+          "sha256": "5a0191146b8547b745b08eb0004b37a197d6c7e89c2778c112732e80c22cf580"
+        },
+        {
+          "version": "1.5.5",
+          "buildVersion": "1052",
+          "date": "2026-12-12T17:24:28Z",
+          "localizedDescription": "MatchDesk 1.5.5 预览版 1 · Build 73\n\n本版改善 Windows 隐私模式的显示恢复和分辨率匹配，修复移动端虚拟鼠标遮挡问题，恢复 Intel Mac 构建。所有平台文件均来自 PR #57 的合并提交 80c06fd83。\n\n更新内容\n\n- Windows 隐私模式支持异步准备、取消和异常退出后的布局恢复。主屏为 100% 缩放、分辨率至少为 1920×1080 时优先匹配支持的显示模式。\n- 加强剪贴板授权、便携服务身份验证和共享内存隔离，更新 Rustls 至 0.23.46。\n- 移动端虚拟鼠标按钮和滚轮避开屏幕安全区域。iOS 支持串流画面适应、填满裁剪和拉伸，保留 iPad 键盘及 Pencil 输入。\n- 完整主机安装在缺少 RustDesk 时下载并校验官方 1.5.5 MSI。已有安装和服务器配置会保留。Windows 串流主机使用 Sunshine v2026.1210.14002 预发布版。\n\n安装前请注意\n\nWindows 安装器和 IPA 未签名。Android 预览 APK 使用 CI 调试证书，与 Build 72 的签名不同，无法直接覆盖安装。请先备份配置并确认恢复方式，卸载旧版会清除应用数据。Linux 安装包内部名称沿用 rustdesk，请留意同名软件包冲突。物理多屏、断电恢复和跨网络串流仍需真机验证，处理敏感内容前请确认现场屏幕状态。",
+          "downloadURL": "https://github.com/matchallcode/matchdesk/releases/download/v1.5.5-preview.1/MatchDesk-iOS-iPadOS-unsigned.ipa",
+          "size": 39051425,
+          "minOSVersion": "15.0",
+          "sha256": "93d63de6ed263482b82050ba3789cc69c79656a9f3d83c911841cdf78b1d420f"
+        },
+        {
+          "version": "1.5.3",
+          "buildVersion": "1036",
+          "date": "2026-12-02T14:55:54Z",
+          "localizedDescription": "MatchDesk 1.5.3 预览版 1\n\n本版来自主线提交 29f629945ec6bf24a30ecd4ac5b28d7573818df9，整合了新版客户端界面、iPad 输入与文件传输后的串流恢复，以及 Windows 配对主机的显示恢复试验。\n\nSHA256SUMS 包含本页发行文件的 SHA-256。普通安装器经过 CI 安装、重装及卸载检查。双候选的编译和完整性校验已经完成；实体屏、虚拟屏和配对设备的现场验收另行记录。",
+          "downloadURL": "https://github.com/matchallcode/matchdesk/releases/download/v1.5.3-preview.1/MatchDesk-iOS-iPadOS-unsigned.ipa",
+          "size": 38878212,
+          "minOSVersion": "15.0",
+          "sha256": "a0ce99ac4904887e84415502d44f1a93e1e2db097383194227dbb180a00cb145"
+        }
+      ]
+    }
+  ],
+  "news": []
+}
