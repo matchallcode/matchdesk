@@ -8,6 +8,10 @@ use hbb_common::{
 use serde::Deserialize;
 use std::net::IpAddr;
 
+pub(super) fn retry_handshake_via_relay(direct: bool, typ: &str, relay_server: &str) -> bool {
+    (direct || typ == "WebRTC") && !relay_server.is_empty()
+}
+
 // The UDP/TCP and IPv6 races need no DTLS setup. Give a still-pending direct
 // handshake a short head start over a ready relay, even if the configured
 // WebRTC preference window is much longer.
@@ -75,6 +79,19 @@ fn ice_class(json: &str) -> Option<u8> {
 mod tests {
     use super::*;
     use hbb_common::{futures::FutureExt, tokio};
+
+    #[test]
+    fn failed_id_handshake_retries_only_with_a_fresh_relay_path() {
+        for typ in ["TCP", "UDP", "IPv6", "WebRTC"] {
+            assert!(retry_handshake_via_relay(true, typ, "relay"), "{typ}");
+            assert!(!retry_handshake_via_relay(true, typ, ""));
+        }
+        // TURN may still need the existing WebRTC fallback.
+        assert!(retry_handshake_via_relay(false, "WebRTC", "relay"));
+        for typ in ["Relay", "WebSocket"] {
+            assert!(!retry_handshake_via_relay(false, typ, "relay"));
+        }
+    }
 
     #[test]
     fn batches_prioritize_lan_and_overlay_without_rewriting_candidates() {

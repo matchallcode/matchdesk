@@ -1129,7 +1129,7 @@ impl Client {
                         // An offerer not adopted into the relay race (empty answer) is closed by
                         // the guard's drop here.
                         drop(webrtc_offerer.take());
-                        // Keep relay_server for a WebRTC secure-failure fallback: request_relay
+                        // Keep relay_server for a handshake fallback: request_relay
                         // coordinates a FRESH uuid via the rendezvous server, so it works even if
                         // the raced create_relay already consumed the original uuid pairing.
                         let relay_server_rr = rr.relay_server.clone();
@@ -1234,7 +1234,7 @@ impl Client {
                         }
                         // The ? / secure_connection failures below return early; webrtc_guard stays
                         // in scope and closes the offerer on any such exit (loss, error, cancellation).
-                        let (mut conn, kcp, mut typ, mut direct) = race_result?;
+                        let (mut conn, mut kcp, mut typ, mut direct) = race_result?;
                         feedback = rr.feedback;
                         log::info!("{:?} used to establish {typ} connection", start.elapsed());
                         let pk = match Self::secure_connection(
@@ -1246,17 +1246,18 @@ impl Client {
                         .await
                         {
                             Ok(pk) => pk,
-                            Err(e) if typ == "WebRTC" => {
-                                // WebRTC won the race but identity/DTLS binding failed. Fall back
-                                // to a freshly-coordinated relay (request_relay negotiates a new
-                                // uuid, immune to the raced create_relay having consumed the
-                                // original pairing) so a bad WebRTC handshake does not kill the
-                                // whole session when relay is available.
-                                log::warn!(
-                                    "WebRTC secure handshake failed ({}), falling back to relay",
-                                    e
-                                );
+                            Err(e)
+                                if route_preference::retry_handshake_via_relay(
+                                    direct,
+                                    typ,
+                                    &relay_server_rr,
+                                ) =>
+                            {
+                                // The losing relay attempt may have consumed the original UUID.
+                                log::warn!("{typ} handshake failed ({e}), falling back to relay");
                                 drop(webrtc_guard.take());
+                                drop(conn);
+                                drop(kcp.take());
                                 let mut relay_conn = Self::request_relay(
                                     &peer,
                                     relay_server_rr,
@@ -1270,7 +1271,7 @@ impl Client {
                                 .await
                                 .map_err(|relay_e| {
                                     anyhow!(
-                                        "WebRTC secure failed ({}); relay fallback also failed: {}",
+                                        "{typ} handshake failed ({}); relay fallback also failed: {}",
                                         e,
                                         relay_e
                                     )
@@ -1284,7 +1285,7 @@ impl Client {
                                 .await?;
                                 conn = relay_conn;
                                 typ = if use_ws() { "WebSocket" } else { "Relay" };
-                                // The transport is now a relay: the WebRTC win it replaced must
+                                // The transport is now a relay: the path it replaced must
                                 // not carry its direct flag into the return, or the relay is
                                 // reported P2P and the outer race treats it as one.
                                 direct = false;
@@ -1576,7 +1577,7 @@ impl Client {
             (None, false) => select_ok(direct_futures).await.map(|c| c.0),
             (None, true) => Err(anyhow!("No direct transport available")),
         };
-        let (mut conn, kcp, mut typ, mut direct) = match direct_result {
+        let (mut conn, mut kcp, mut typ, mut direct) = match direct_result {
             Ok((conn, kcp, typ, direct)) => (Ok(conn), kcp, typ, direct),
             Err(e) => (Err(e), None, "", false),
         };
@@ -1624,12 +1625,11 @@ impl Client {
         let res = Self::secure_connection(peer_id, signed_id_pk.clone(), key, &mut conn).await;
         let pk: Option<Vec<u8>> = match res {
             Ok(pk) => pk,
-            Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {
-                // WebRTC won the race but identity/DTLS binding failed; fall back to a freshly
-                // coordinated relay instead of failing the whole attempt. The guard is dropped
-                // first so the bad pc is closed promptly.
-                log::warn!("WebRTC secure handshake failed ({}), falling back to relay", e);
+            Err(e) if route_preference::retry_handshake_via_relay(direct, typ, relay_server) => {
+                log::warn!("{typ} handshake failed ({e}), falling back to relay");
                 drop(webrtc_guard.take());
+                drop(conn);
+                drop(kcp.take());
                 match Self::request_relay(
                     peer_id,
                     relay_server.to_owned(),
@@ -1661,7 +1661,7 @@ impl Client {
                     Err(relay_e) => {
                         interface.update_direct(Some(direct));
                         bail!(
-                            "WebRTC secure failed ({}); relay fallback also failed: {}",
+                            "{typ} handshake failed ({}); relay fallback also failed: {}",
                             e,
                             relay_e
                         );
@@ -5923,6 +5923,10 @@ mod auto_login_tests {
 #[cfg(test)]
 mod kx_tests {
     use super::*;
+    #[cfg(any(feature = "flutter", target_os = "android", target_os = "ios"))]
+    use crate::flutter::FlutterHandler as TestHandler;
+    #[cfg(not(any(feature = "flutter", target_os = "android", target_os = "ios")))]
+    use crate::ui::remote::SciterHandler as TestHandler;
     use hbb_common::{
         sodiumoxide::crypto::box_,
         tcp::{Encrypt, FramedStream, KxTranscript, KX_VERSION_LATEST},
@@ -5961,6 +5965,7 @@ mod kx_tests {
         advertised: u32,
         run: Option<u32>,
         rs_sk: sign::SecretKey,
+        relay: bool,
     ) -> (String, Vec<u8>, oneshot::Receiver<Seen>) {
         let (sign_pk, sign_sk) = sign::gen_keypair();
         let id_pk = |pk: &[u8], kx_version| {
@@ -5982,6 +5987,11 @@ mod kx_tests {
         tokio::spawn(async move {
             let (stream, addr) = listener.accept().await.unwrap();
             let mut s = FramedStream::from(stream, addr);
+            if relay {
+                let bytes = s.next().await.unwrap().unwrap();
+                let req = RendezvousMessage::parse_from_bytes(&bytes).unwrap();
+                assert_eq!(req.request_relay().id, PEER_ID);
+            }
             let (our_pk_b, our_sk_b) = box_::gen_keypair();
             let mut msg = Message::new();
             msg.set_signed_id(SignedId {
@@ -6019,11 +6029,87 @@ mod kx_tests {
         (host, signed_id_pk, rx)
     }
 
+    #[tokio::test]
+    async fn explicit_ip_port_stays_on_the_direct_tcp_path() {
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let ((conn, direct, pk, kcp, typ), (_, server), track_failures) = Client::_start(
+            &address,
+            "",
+            "",
+            ConnType::DEFAULT_CONN,
+            Session::<TestHandler>::default(),
+        )
+        .await
+        .unwrap();
+        assert!(direct && pk.is_none() && kcp.is_none());
+        assert_eq!(typ, "TCP");
+        assert!(server.is_empty() && !track_failures);
+        drop(conn);
+    }
+
+    #[tokio::test]
+    async fn direct_eof_before_identity_reconnects_through_authenticated_relay() {
+        use hbb_common::tcp::new_listener;
+
+        let direct = new_listener("127.0.0.1:0", false).await.unwrap();
+        let peer = direct.local_addr().unwrap();
+        let rs = new_listener("127.0.0.1:0", false).await.unwrap();
+        let rendezvous = rs.local_addr().unwrap().to_string();
+        let (rs_pk, rs_sk) = sign::gen_keypair();
+        let (relay, signed, seen) = controlled_stub(KX_VERSION_LATEST, None, rs_sk, true).await;
+        let server = tokio::spawn(async move {
+            drop(direct.accept().await.unwrap());
+            let (stream, addr) = rs.accept().await.unwrap();
+            let mut s = FramedStream::from(stream, addr);
+            let bytes = s.next().await.unwrap().unwrap();
+            let req = RendezvousMessage::parse_from_bytes(&bytes).unwrap();
+            assert_eq!(req.request_relay().id, PEER_ID);
+            assert!(req.request_relay().secure);
+            let mut response = RendezvousMessage::new();
+            response.set_relay_response(Default::default());
+            s.send(&response).await.unwrap();
+        });
+        let (mut conn, direct, pk, kcp, typ) = Client::connect(
+            "127.0.0.1:0".parse().unwrap(),
+            peer,
+            PEER_ID,
+            signed,
+            &relay,
+            &rendezvous,
+            1,
+            NatType::SYMMETRIC,
+            0,
+            true,
+            &crate::encode64(rs_pk.0),
+            "",
+            ConnType::DEFAULT_CONN,
+            Session::<TestHandler>::default(),
+            None,
+            None,
+            None,
+            None,
+            true,
+            "TCP",
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(typ, "Relay");
+        assert!(!direct && kcp.is_none() && pk.is_some() && conn.is_secured());
+        conn.send(&test_delay(1)).await.unwrap();
+        let bytes = conn.next().await.unwrap().unwrap();
+        assert_eq!(delay_in(&bytes), Some(2));
+        assert!(seen.await.unwrap().decrypted);
+    }
+
     /// The controller's handshake against the stub, then one application message each way.
     /// Returns what the stub saw and whether the stub's message decrypted on this side.
     async fn handshake(advertised: u32, run: Option<u32>) -> (Seen, bool) {
         let (rs_pk, rs_sk) = sign::gen_keypair();
-        let (host, signed_id_pk, seen) = controlled_stub(advertised, run, rs_sk).await;
+        let (host, signed_id_pk, seen) = controlled_stub(advertised, run, rs_sk, false).await;
         let mut conn = connect_tcp(host, 3000).await.unwrap();
         let pk =
             Client::secure_connection(PEER_ID, signed_id_pk, &crate::encode64(rs_pk.0), &mut conn)
