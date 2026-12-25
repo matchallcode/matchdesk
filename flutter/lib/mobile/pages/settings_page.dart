@@ -20,6 +20,7 @@ import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../../models/shortcut_model.dart';
 import '../widgets/dialog.dart';
+import '../widgets/mobile_settings_list.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
 import 'scan_page.dart';
@@ -743,10 +744,10 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       tileDescriptionTextColor: colors.onSurfaceVariant,
       tileHighlightColor: colors.primaryContainer,
     );
-    final settings = SettingsList(
+    final settings = MobileSettingsList(
       lightTheme: settingsTheme,
       darkTheme: settingsTheme,
-      contentPadding: EdgeInsets.fromLTRB(isAndroid ? 16 : 8, 8, isAndroid ? 16 : 8, 24),
+      contentPadding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
       sections: <AbstractSettingsSection>[
         customClientSection,
         if (!bind.isDisableAccount())
@@ -1112,10 +1113,13 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             if (isAndroid)
               SettingsTile(
                   onPressed: (context) => onCopyFingerprint(_fingerprint),
-                  title: Text(translate("Fingerprint")),
-                  value: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text(_fingerprint),
+                  title: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(translate("Fingerprint")),
+                      Text(_fingerprint,
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ],
                   ),
                   leading: Icon(Icons.fingerprint)),
             SettingsTile(
@@ -1134,22 +1138,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             )
           ],
         ),
-      ].map((section) {
-        if (!isAndroid || section is! SettingsSection) return section;
-        return CustomSettingsSection(
-          child: Card(
-            margin: const EdgeInsets.only(bottom: 16),
-            elevation: 0,
-            color: colors.surface,
-            clipBehavior: Clip.antiAlias,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(color: colors.outlineVariant),
-            ),
-            child: section,
-          ),
-        );
-      }).toList(),
+      ],
     );
     return Align(
       alignment: Alignment.topCenter,
@@ -1327,7 +1316,7 @@ class __DisplayPageState extends State<_DisplayPage> {
         title: Text(translate('Display Settings')),
         centerTitle: true,
       ),
-      body: SettingsList(sections: [
+      body: MobileSettingsList(sections: [
         SettingsSection(
           tiles: [
             _getPopupDialogRadioEntry(

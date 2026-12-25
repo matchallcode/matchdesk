@@ -339,15 +339,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                                           IconButton(
                                             color: colors.onSurface,
                                             tooltip: translate('Chat'),
-                                            icon: isAndroid &&
-                                                    isSupportVoiceCall
-                                                ? SvgPicture.asset(
-                                                    'assets/chat.svg',
-                                                    colorFilter:
-                                                        ColorFilter.mode(
-                                                            colors.onSurface,
-                                                            BlendMode.srcIn))
-                                                : Icon(Icons.message),
+                                            icon: const Icon(Icons.message),
                                             onPressed: () => isAndroid &&
                                                     isSupportVoiceCall
                                                 ? showChatOptions(widget.id)

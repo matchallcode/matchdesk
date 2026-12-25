@@ -3,6 +3,7 @@ import 'package:flutter_hbb/mobile/pages/server_page.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
 import 'package:get/get.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../common.dart';
 import '../../common/widgets/chat_page.dart';
 import '../../common/widgets/matchdesk_mark.dart';
@@ -52,7 +53,17 @@ class HomePageState extends State<HomePage> {
     _chatPageTabIndex = -1;
     if (!bind.isIncomingOnly()) {
       _pages.add(ConnectionPage(
-        appBarActions: [],
+        appBarActions: [
+          if (isAndroid && !bind.isCustomClient())
+            Obx(() => stateGlobal.updateUrl.value.isEmpty
+                ? const SizedBox.shrink()
+                : IconButton(
+                    tooltip: translate('Download new version'),
+                    icon: const Icon(Icons.download_outlined),
+                    onPressed: () => launchUrl(Uri.https(
+                        'github.com', '/matchallcode/matchdesk/releases')),
+                  )),
+        ],
       ));
     }
     if (isAndroid && !bind.isOutgoingOnly()) {

@@ -140,7 +140,9 @@ class _MatchDeskStreamProfileDialogState
             Text(_tr(widget.androidHandoff
                 ? 'Apply these settings in Moonlight on Android.'
                 : 'These settings apply when MatchDesk starts Moonlight.')),
-            if (widget.embedded || widget.bundledWindows)
+            if (widget.embedded ||
+                widget.embeddedAndroid ||
+                widget.bundledWindows)
               Wrap(
                 spacing: 8,
                 children: [

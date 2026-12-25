@@ -471,8 +471,7 @@ class _TerminalPageState extends State<TerminalPage>
             ),
           ),
           if (_showTerminalExtraKeys) _buildFloatingKeyboard(),
-          // iOS-style circular close button in top-right corner
-          if (isIOS) _buildCloseButton(),
+          if (isIOS || isAndroid) _buildCloseButton(),
         ],
       ),
     );

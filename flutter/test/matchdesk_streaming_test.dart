@@ -76,6 +76,15 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
+      for (final label in [
+        'Office preset',
+        'Game preset',
+        '4K · 60 fps · 80 Mbps',
+        '2560×1600 · 120 fps · HEVC',
+      ]) {
+        expect(find.text(label),
+            player == 'external' ? findsNothing : findsOneWidget);
+      }
       expect(find.text('YUV 4:4:4 (if supported)'),
           player == 'windows' ? findsOneWidget : findsNothing);
       expect(find.text('HDR'),

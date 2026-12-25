@@ -636,6 +636,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget getBottomAppBar() {
     final ffiModel = Provider.of<FfiModel>(context);
     final colors = Theme.of(context).colorScheme;
+    final pinKeyboard = isIPad ||
+        (isAndroid && MediaQuery.sizeOf(context).shortestSide >= 600);
     return BottomAppBar(
       elevation: 0,
       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -675,7 +677,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               ? []
                               : gFFI.ffiModel.isPeerAndroid
                                   ? [
-                                      if (!isIPad)
+                                      if (!pinKeyboard)
                                         IconButton(
                                             color: colors.onSurface,
                                             tooltip: translate('Keyboard'),
@@ -691,7 +693,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                       )
                                     ]
                                   : [
-                                      if (!isIPad)
+                                      if (!pinKeyboard)
                                         IconButton(
                                             color: colors.onSurface,
                                             tooltip: translate('Keyboard'),
@@ -719,15 +721,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                           IconButton(
                                             color: colors.onSurface,
                                             tooltip: translate('Chat'),
-                                            icon: isAndroid &&
-                                                    isSupportVoiceCall
-                                                ? SvgPicture.asset(
-                                                    'assets/chat.svg',
-                                                    colorFilter:
-                                                        ColorFilter.mode(
-                                                            colors.onSurface,
-                                                            BlendMode.srcIn))
-                                                : Icon(Icons.message),
+                                            icon: const Icon(Icons.message),
                                             onPressed: () => isAndroid &&
                                                     isSupportVoiceCall
                                                 ? showChatOptions(widget.id)
@@ -745,7 +739,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               },
                             ),
                           ]))),
-          if (isIPad && !ffiModel.viewOnly && ffiModel.keyboard)
+          if (pinKeyboard && !ffiModel.viewOnly && ffiModel.keyboard)
             IconButton(
               color: colors.onSurface,
               tooltip: translate('Keyboard'),

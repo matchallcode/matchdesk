@@ -93,7 +93,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
       selection: MatchDeskDeviceSelection.selected,
       idField: Column(
         children: [
-          if (!bind.isCustomClient() && !isIOS)
+          if (!bind.isCustomClient() && !isIOS && !isAndroid)
             Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
           _buildRemoteIDTextField(),
         ],
